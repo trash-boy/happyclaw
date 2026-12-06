@@ -88,7 +88,14 @@ export const helperEventSchema = z.discriminatedUnion('type', [
       expires_at: z.iso.datetime({ offset: true }).optional(),
     })
     .strict(),
-  z.object({ type: z.literal('error'), message: text }).strict(),
+  z
+    .object({
+      type: z.literal('error'),
+      message: text,
+      code: text.optional(),
+      hint: text.optional(),
+    })
+    .strict(),
 ]);
 type HelperEvent = z.infer<typeof helperEventSchema>;
 export type LoginEvent =
@@ -272,6 +279,12 @@ export function startCredentialLogin(
         finish(session, {
           ...event,
           message: redactCredentialSecrets(event.message),
+          ...(event.code !== undefined
+            ? { code: redactCredentialSecrets(event.code) }
+            : {}),
+          ...(event.hint !== undefined
+            ? { hint: redactCredentialSecrets(event.hint) }
+            : {}),
         });
       else {
         if (event.type === 'prompt') {

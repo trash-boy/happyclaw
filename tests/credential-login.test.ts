@@ -245,6 +245,41 @@ test('single-flight, cancel kills descendants and timeout becomes terminal error
     message: 'LOGIN_TIMEOUT',
   });
 });
+test('structured helper errors preserve code and hint through polling and push with secret redaction', async () => {
+  // Register the value just as an exposed credential or submitted answer is registered.
+  const { registerCredentialSecret } =
+    await import('../src/credential-redaction.js');
+  registerCredentialSecret('structured-secret');
+  helper(
+    emit({
+      type: 'error',
+      code: 'RISK_CONTROL',
+      message: '需要验证 structured-secret',
+      hint: '完成验证 structured-secret',
+    }),
+  );
+  const pushes: unknown[] = [];
+  login.setCredentialLoginPush((_owner, _app, _id, event) =>
+    pushes.push(event),
+  );
+  const id = login.startCredentialLogin('owner', appId);
+  const events = await terminal(id);
+  expect(events.at(-1)).toMatchObject({
+    type: 'error',
+    code: 'RISK_CONTROL',
+    message: '需要验证 [REDACTED]',
+    hint: '完成验证 [REDACTED]',
+  });
+  expect(pushes.at(-1)).toEqual(events.at(-1));
+  expect(JSON.stringify(pushes)).not.toContain('structured-secret');
+  expect(
+    login.helperEventSchema.safeParse({
+      type: 'error',
+      message: 'safe',
+      detail: 'private',
+    }).success,
+  ).toBe(false);
+});
 test.each([
   ['oversized line', `console.log('x'.repeat(710001));`, 'LOGIN_LINE_LIMIT'],
   [

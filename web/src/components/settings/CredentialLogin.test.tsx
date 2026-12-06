@@ -140,6 +140,94 @@ test('cancel closes an active session and aborts long polling', async () => {
   );
   expect(signal.aborted).toBe(true);
 });
+test('verification retries reuse the prompt id, accept a blank answer and display structured diagnostics', async () => {
+  let poll: (result: unknown) => void = () => {};
+  mocks.apiFetch
+    .mockResolvedValueOnce({
+      events: [
+        {
+          seq: 1,
+          type: 'prompt',
+          id: 'verify_code',
+          kind: 'code',
+          label: '短信验证码（已发送到 138****8000）',
+        },
+      ],
+      seq: 1,
+      done: false,
+    })
+    .mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          poll = resolve;
+        }),
+    );
+  await act(async () =>
+    root.render(
+      <CredentialLogin
+        appId="app"
+        helper={{ command: '/example/helper', args: [], timeout_seconds: 300 }}
+        isAdmin={false}
+        onChanged={async () => {}}
+      />,
+    ),
+  );
+  await click(/Sign in again|重新登录/);
+  await submit();
+  await input(
+    document.querySelector<HTMLInputElement>('#login-answer')!,
+    '111111',
+  );
+  await submit();
+  expect(document.querySelector('#login-answer')).toBeNull();
+  await act(async () =>
+    poll({
+      events: [
+        {
+          seq: 2,
+          type: 'prompt',
+          id: 'verify_code',
+          kind: 'code',
+          label: '短信验证码（还剩 2 次）',
+        },
+      ],
+      seq: 2,
+      done: false,
+    }),
+  );
+  const retry = document.querySelector<HTMLInputElement>('#login-answer')!;
+  expect(retry).not.toBeNull();
+  expect(retry.value).toBe('');
+  expect(document.body.textContent).toContain('还剩 2 次');
+  await submit();
+  expect(mocks.post).toHaveBeenLastCalledWith(
+    '/api/credentials/apps/app/login/session/answer',
+    { id: 'verify_code', value: '' },
+  );
+  await act(async () =>
+    poll({
+      events: [
+        {
+          seq: 3,
+          type: 'error',
+          code: 'RISK_CONTROL',
+          message: '没有输入短信验证码，已放弃验证',
+          hint: '重新开始登录',
+        },
+      ],
+      seq: 3,
+      done: true,
+    }),
+  );
+  for (const text of [
+    'RISK_CONTROL',
+    '没有输入短信验证码，已放弃验证',
+    '重新开始登录',
+  ])
+    expect(document.body.textContent).toContain(text);
+  expect(document.body.textContent).not.toContain('111111');
+  expect(document.querySelector('#login-answer')).toBeNull();
+});
 test('admin roots editor reads settings and persists a list, including explicit disable', async () => {
   await act(async () => root.render(<CredentialSyncRoots />));
   await input(

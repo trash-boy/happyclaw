@@ -76,6 +76,8 @@ interface Event {
   seq: number;
   type: 'status' | 'qr' | 'prompt' | 'result' | 'error';
   message?: string;
+  code?: string;
+  hint?: string;
   image?: string;
   data?: string;
   id?: string;
@@ -517,7 +519,9 @@ export function CredentialLogin({
             >
               {terminal.type === 'result'
                 ? `${t().success}: ${terminal.keys?.join(', ')}`
-                : terminal.message}
+                : [terminal.code, terminal.message, terminal.hint]
+                    .filter(Boolean)
+                    .join(' · ')}
             </p>
           )}
           {error && (

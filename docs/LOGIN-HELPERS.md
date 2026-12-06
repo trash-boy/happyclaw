@@ -62,6 +62,7 @@ as events. Helpers emit one JSON object per stdout line:
 {"type":"prompt","id":"account","label":"Account","kind":"choice","options":["primary","secondary"]}
 {"type":"result","values":{"cookie":"synthetic-cookie"},"expires_at":"2031-01-01T00:00:00Z"}
 {"type":"error","message":"Login was rejected"}
+{"type":"error","code":"RISK_CONTROL","message":"需要验证","hint":"在浏览器里完成验证后重试"}
 ```
 
 QR uses exactly one of `data` or PNG `image`. The example image string illustrates the
@@ -69,7 +70,9 @@ wire shape; a real helper must send valid image bytes. Prompts support `text`, `
 `code`, `choice`, and optional base64 PNG/JPEG/WebP/GIF captcha `image`. Images are limited
 to 512 KiB decoded, labels/status/error messages to 4096 characters, ids to 128, choice
 options to 64 strings of 256 characters, and simultaneous pending prompts to 16. Prompts
-have no `value` field. Values have the usual vault key/value limits (200 keys; key 128,
+have no `value` field. Errors may include optional `code` and `hint` strings (each at most
+4096 characters); these are redacted, retained in polling/WebSocket events, and displayed
+alongside the message in the Web dialog. Values have the usual vault key/value limits (200 keys; key 128,
 value 32768 characters). Unknown event fields or invalid JSON objects fail the session;
 non-JSON lines are ignored. Each line is bounded to 710000 bytes and total stdout to
 8 MiB. History retains the latest 256 events within 2 MiB; clients should consume it
@@ -109,21 +112,59 @@ long polling with an extended request timeout and clears submitted secret inputs
 ## Reference catbus adapter
 
 `scripts/login-helpers/catbus-login.mjs` wraps the published **catbus-cli 0.3.0** executable.
-Required arguments are `--platform <platform>` and `--catbus <absolute executable>`.
-Optional arguments are `--catbus-home <dir>`, `--account <name>`, and `--no-install`.
+
+| Argument                         | Purpose                                                                                              |
+| -------------------------------- | ---------------------------------------------------------------------------------------------------- |
+| `--platform <platform>`          | Required platform, e.g. `xhs` or `xianyu`.                                                           |
+| `--catbus <absolute executable>` | Required path to catbus-cli 0.3.0.                                                                   |
+| `--catbus-home <dir>`            | Real store directory; otherwise inherited `CATBUS_HOME`, then `~/.catbus`.                           |
+| `--account <name>`               | Real store account alias; otherwise current account, then `default`.                                 |
+| `--no-install`                   | Return isolated login credentials without installing into the real store.                            |
+| `--map <resultKey>=<vaultKey>`   | Repeatable result rename, e.g. `--map cookie=cookies_str`. Unmapped keys retain their default names. |
+| `--only-mapped`                  | Emit only explicitly mapped result keys; requires at least one mapping.                              |
+
+Mapping sources are `cookie`, `user_id`, and `nickname`. Keys must match
+`[A-Za-z_][A-Za-z0-9_.-]{0,127}`; `__proto__`, `prototype`, and `constructor` are rejected.
+Duplicate sources, duplicate targets, and collisions with emitted default keys are errors
+before catbus starts. For a linked source expecting only `cookies_str`, configure
+`"--map", "cookie=cookies_str", "--only-mapped"` in helper args. Mapping changes only
+`result.values`; installation still uses the original cookie header. The helper's
+configured arguments remain subject to the 16-argument server limit above.
+
 Catbus defaults to JSON output (`-o/--output json|jsonl`); `--format` is not supported.
 The adapter supports the platform's available `qrcode`, `sms`, and `cookie` methods:
 
 - QR: `catbus <platform> auth login --method qrcode -a happyclaw` runs
   without a TTY and polls until confirmation. Catbus prints terminal QR art to **stderr**
   and saves its PNG in `cache/<platform>/qrcode.png`. The adapter watches the PNG for
-  changes and emits images; terminal art/logs are drained, never forwarded.
+  changes and emits images. Known progress lines become constant status messages;
+  terminal art, paths, account details, and unknown logs remain hidden. QR expiry
+  automatically starts a fresh invocation up to **three retries** (four attempts total),
+  removing the previous PNG first and emitting the new QR. Retry status includes
+  `二维码已过期`. After the fourth expiry, the terminal error clearly says
+  `二维码已过期，已重新获取 3 次，请重新开始登录`. Retries share the server's original
+  overall session timeout; they never reset it. Other errors are not retried.
+- xhs QR risk verification: after scanning/confirming, HTTP 461/471 with
+  `verifyType 120` makes catbus send an SMS and read **one stdin line** per answer,
+  including without a TTY. The adapter keeps QR/SMS child stdin open, strips ANSI
+  escapes from complete stderr lines, and translates the known SMS instruction into
+  `{"type":"prompt","id":"verify_code","kind":"code","label":"短信验证码（已发送到 138****8000）"}`.
+  Only a safely masked phone is retained; other phone text becomes `账号绑定的手机`.
+  Each answer is written as one line without being echoed in events. Empty answers
+  abandon verification; cancelling the session terminates the process group. Wrong
+  codes produce a fresh `verify_code` prompt labeled `短信验证码（还剩 2 次）`, then
+  `短信验证码（还剩 1 次）`. The upstream limit is three attempts, with a five-minute
+  stdin read timeout per answer; HappyClaw's overall session deadline still applies.
+  Retry error text stays hidden. Child exit while waiting for an answer cancels the
+  pending input read; no answer or timer resets the overall helper deadline.
 - SMS: catbus's shared `smsLogin` supports non-TTY two-step login: first `--phone`,
   which saves a ten-minute intermediate state at
   `cache/<platform>/sms-web-happyclaw.json`; then a second invocation with `--code`.
   The adapter emits phone and code prompts and drives these separate calls. This is
-  supported by the default xhs main scope; xianyu has no SMS method. Platform-specific
-  TTY-only risk verification/captcha flows, creator scopes, password, OAuth and API-key
+  supported by the default xhs main scope; the normal SMS code is passed with `--code`,
+  not on stdin. Its phone-bearing sent log becomes the constant status `短信验证码已发送`.
+  Xianyu's QR handler has no stdin reads and no SMS method. Other platform-specific
+  risk verification/captcha flows, creator scopes, password, OAuth and API-key
   methods are unsupported by this adapter and fail safely. It does not emulate a TTY.
 - Cookie: asks for a password-kind prompt and sends the value to `--cookie -` via stdin,
   avoiding cookie contents in the process argument list.
@@ -165,6 +206,31 @@ environment strips `CATBUS_HOME`, so administrators should add e.g.
 store, and ensure agents/skills use the same store. `--no-install` retains isolated-only
 behavior and leaves the real store untouched.
 
+On nonzero exit (or `ok: false`), the adapter reads the stdout JSON envelope's
+`error.code`, `error.message`, and optional `error.hint`. It never forwards `detail`
+or raw stderr. Diagnostics mask cookie/assignment strings, token fields, bearer/basic
+credentials, long hex/base64 runs, and phone numbers before truncating to protocol limits.
+Missing or invalid envelopes produce `CATBUS_FAILED` with a safe generic message.
+
+Inspected **0.3.0** QR messages and error codes:
+
+| Source / condition             | Actual catbus text or code                                                                                                   | Adapter behavior                                                                                                                          |
+| ------------------------------ | ---------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
+| Both platforms, scanned        | `[catbus] 已扫码，请在手机上确认`                                                                                            | Status `已扫码，等待确认`.                                                                                                                |
+| xhs, QR ready                  | `[catbus] 请用小红书 App 扫码并确认。二维码图片：<path>`                                                                     | Status with the instruction only.                                                                                                         |
+| xianyu, QR ready               | `[catbus] 请用闲鱼 App 扫码（左上角 → 扫一扫）并确认。二维码图片：<path>`                                                    | Status `请用闲鱼 App 扫码并确认`.                                                                                                         |
+| xhs, device initialization     | `[catbus] 正在初始化小红书游客设备（首次需要几秒）`                                                                          | Constant status.                                                                                                                          |
+| xhs, verification              | `[catbus] 小红书要求短信验证（verifyType 120），正在准备验证…` / `[catbus] 短信验证通过，继续登录`                           | Constant statuses; stdin stays open for verification.                                                                                     |
+| xhs, SMS verification prompt   | `[catbus] 验证码已发送到 <masked phone>，请输入 6 位短信验证码（空行放弃）：` (or `到账号绑定的手机`)                        | Safe `verify_code` prompt; answer plus newline goes to the same child.                                                                    |
+| xhs, wrong verification code   | `[catbus] <error message>，请重新输入（还剩 N 次）：` (`N` = 2, then 1)                                                      | New `verify_code` prompt with remaining tries; upstream error text stays hidden.                                                          |
+| Both, QR expired               | `AUTH_REQUIRED` (exit 3), `二维码已过期`, hint `重新执行 catbus <platform> auth login`                                       | Retry QR login only. A QR-specific expiry code/message is also recognized; generic `AUTH_EXPIRED` does not imply QR expiry.               |
+| Poll deadline                  | `AUTH_REQUIRED` (exit 3), `登录超时` (xhs) / `扫码超时` (xianyu)                                                             | Terminal error, no retry. Xianyu also has `扫码超时，未完成登录` after confirmation without a usable token/session.                       |
+| Risk / need verification       | `RISK_CONTROL` (exit 5); e.g. xhs `小红书要求人机验证（HTTP 471）`, xianyu `闲鱼风控拦截，需要滑块验证：…`                   | xhs QR verifyType 120 drives SMS prompts; other risk errors remain sanitized terminal diagnostics.                                        |
+| xhs SMS verification abandoned | `RISK_CONTROL`, `没有输入短信验证码，已放弃验证`                                                                             | Terminal error after an empty answer, upstream EOF or read timeout.                                                                       |
+| xhs wrong verification code    | `RISK_CONTROL`, `小红书短信验证失败：<upstream msg>`                                                                         | At most three code attempts; final structured error is sanitized.                                                                         |
+| Cancellation                   | Neither QR handler defines a dedicated cancelled error; shared write confirmation uses `CONFIRM_REQUIRED` (exit 2), `已取消` | Preserve structured errors. User cancellation of a HappyClaw session remains `LOGIN_CANCELLED`; do not infer QR expiry from cancellation. |
+| Bad arguments / fallback       | `USAGE` (exit 2); adapter fallback `CATBUS_FAILED`                                                                           | Terminal diagnostic; mapping argument errors also use `USAGE`.                                                                            |
+
 The adapter removes the private store before emitting a result and
 also cleans up on SIGTERM/SIGINT; a forced kill or host crash can leave temporary files,
 which the host's temporary-directory cleanup policy should handle. HappyClaw retains the
@@ -174,7 +240,15 @@ translation is tested in `tests/catbus-login-helper.test.ts` with a strict fake 
 accepted options come from captured catbus-cli 0.3.0 help. The opt-in integration suite
 checks those options against live help, sends all helper command shapes through the
 helper's own argument builder and real parser with `--help`, and exercises `auth status`
-and account activation in a temporary `CATBUS_HOME` without platform login:
+and account activation in a temporary `CATBUS_HOME` without platform login. It also checks
+the installed source's progress/error contracts, tests real CLI usage failures through
+the helper, and runs the published xianyu QR handler/PNG renderer/logger/error serializer
+through four expiry attempts with synthetic HTTP responses and bootstrap/clock stubs.
+The strict fake also drives QR/SMS stdin verification, wrong-code retries, blank answers,
+EOF, child exit and cancellation. The real-package integration exercises the published
+`passSmsVerify` (including its default non-TTY `readVerifyCode`) with synthetic security
+bootstrap/HTTP, and runs the shared `smsLogin` in separate processes to verify persisted
+`--phone`/`--code` state and cleanup. These checks require no live SMS or platform account:
 
 ```sh
 CATBUS_BIN=/absolute/path/to/catbus npm test -- --run tests/catbus-login-helper.integration.test.ts

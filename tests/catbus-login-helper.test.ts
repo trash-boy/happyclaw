@@ -18,7 +18,7 @@ beforeEach(() => {
   fs.writeFileSync(
     fake,
     String.raw`#!${process.execPath}
-import fs from 'node:fs';import os from 'node:os';import path from 'node:path';import {parseArgs} from 'node:util';
+import fs from 'node:fs';import os from 'node:os';import path from 'node:path';import {parseArgs} from 'node:util';import {createInterface} from 'node:readline';
 const a=process.argv.slice(2),platform=a[0],home=process.env.CATBUS_HOME||path.join(os.homedir(),'.catbus');
 // The synthetic 'other' platform is used only by expiry tests; use xhs's contract.
 const schemas=${JSON.stringify(Object.fromEntries(['xhs', 'xianyu'].map((platform) => [platform, Object.fromEntries(['login', 'status', 'use'].map((action) => [action, commandOptions(platform, action)]))])))};
@@ -38,9 +38,28 @@ const opt=(k)=>a.includes(k)?a[a.indexOf(k)+1]:undefined;
 const dir=path.join(home,'auth',platform,'web'),currentFile=path.join(dir,'_current');
 let current=fs.existsSync(currentFile)?fs.readFileSync(currentFile,'utf8').trim():undefined;
 if(current&&!fs.existsSync(path.join(dir,current+'.json')))current=undefined;
-let input='';for await(const c of process.stdin)input+=c;
+// Cookie '-' reads to EOF; qrcode/sms may read individual verification lines later.
+let input='';if(opt('--cookie')==='-')for await(const c of process.stdin)input+=c;
 fs.appendFileSync(path.join(os.homedir(),'calls.jsonl'),JSON.stringify({args:a,home,stdin:input})+'\n');
 const send=(data)=>console.log(JSON.stringify({ok:true,data}));
+async function verify(){
+  if(!config.verify)return;
+  const rl=createInterface({input:process.stdin,crlfDelay:Infinity}),lines=rl[Symbol.asyncIterator]();
+  console.error('[catbus] 小红书要求短信验证（verifyType 120），正在准备验证…');
+  // Deliberately split the ANSI and UTF-8 prompt across writes.
+  process.stderr.write('\u001b[3');
+  process.stderr.write('2m[catbus] 验证码已发送'+(config.verify.phone===null?'到账号绑定的手机':'到 '+(config.verify.phone||'138****8000'))+'，请输入 6 位短信验证码（空行放弃）：\u001b[0m\n');
+  if(config.verify.exitWhileWaiting){console.log(JSON.stringify({ok:false,error:{code:'RISK_CONTROL',message:'验证会话已结束'}}));process.exit(5);}
+  for(let i=1;;i++){
+    const line=await lines.next(),code=line.done?'':line.value.trim();
+    fs.appendFileSync(path.join(os.homedir(),'verify-input.jsonl'),JSON.stringify(code)+'\n');
+    if(!code){console.log(JSON.stringify({ok:false,error:{code:'RISK_CONTROL',message:'没有输入短信验证码，已放弃验证'}}));process.exit(5);}
+    if(code==='654321')break;
+    if(i===3){console.log(JSON.stringify({ok:false,error:{code:'RISK_CONTROL',message:'小红书短信验证失败：验证码错误'}}));process.exit(5);}
+    console.error('[catbus] 小红书短信验证失败：验证码错误 token=retry-private;，请重新输入（还剩 '+(3-i)+' 次）：');
+  }
+  rl.close();process.stdin.pause();console.error('[catbus] 短信验证通过，继续登录');
+}
 if(!isolated&&config.fail===a[2])process.exit(5);
 if(a[2]==='status'){
   const account=opt('-a')||current;
@@ -52,14 +71,27 @@ if(a[2]==='status'){
   fs.writeFileSync(currentFile,a[3]+'\n');send({account:a[3],current:true});
 }else if(a.includes('--phone')){
   if(opt('--phone')!=='synthetic-phone')process.exit(2);
+  console.error('[catbus] 验证码已发送到 '+opt('--phone')+'。收到后执行：catbus xhs auth login --method sms -a happyclaw --code <验证码>');
   fs.writeFileSync(path.join(home,'sms-state'),'sent');send({sent:true});
 }else{
   if(a.includes('--code') && (!fs.existsSync(path.join(home,'sms-state'))||opt('--code')!=='synthetic-code'))process.exit(3);
+  if(opt('--method')==='sms')await verify();
   if(opt('--method')==='qrcode'){
-    const cache=path.join(home,'cache',platform);fs.mkdirSync(cache,{recursive:true});fs.writeFileSync(path.join(cache,'qrcode.png'),Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Wl2w1sAAAAASUVORK5CYII=','base64'));
+    const cache=path.join(home,'cache',platform);fs.mkdirSync(cache,{recursive:true});
+    if(fs.existsSync(path.join(cache,'qrcode.png')))process.exit(9);
+    fs.writeFileSync(path.join(cache,'qrcode.png'),Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Wl2w1sAAAAASUVORK5CYII=','base64'));
+    const attemptFile=path.join(home,'qr-attempt');
+    const attempt=(fs.existsSync(attemptFile)?Number(fs.readFileSync(attemptFile,'utf8')):0)+1;
+    fs.writeFileSync(attemptFile,String(attempt));
     console.error('QR terminal art (private details must not be forwarded)');
-    await new Promise(r=>setTimeout(r,300));
+    for(const chunk of config.progress||[])process.stderr.write(chunk);
+    await new Promise(r=>setTimeout(r,config.qrDelay??300));
+    const error=config.qrErrors?.[attempt-1];
+    if(error){console.log(JSON.stringify({ok:false,error}));process.exit(3);}
+    await verify();
   }
+  if(config.loginError){console.log(JSON.stringify({ok:false,error:config.loginError}));process.exit(5);}
+  if(config.invalidOutput){console.log(config.invalidOutput);process.exit(7);}
   if(a.includes('--cookie') && isolated && input!=='synthetic-cookie-answer')process.exit(4);
   const account=opt('-a')||current||'default';
   const cookies=isolated?config.cookies:input.split('; ').map(c=>{const i=c.indexOf('=');return {name:c.slice(0,i),value:c.slice(i+1)};});
@@ -83,6 +115,16 @@ async function run(
     status?: Record<string, unknown>;
     installedStatus?: Record<string, unknown>;
     fail?: string;
+    qrErrors?: Array<Record<string, unknown>>;
+    loginError?: Record<string, unknown>;
+    invalidOutput?: string;
+    progress?: string[];
+    qrDelay?: number;
+    stopAfterMs?: number;
+    verify?: { phone?: string | null; exitWhileWaiting?: boolean };
+    verifyAnswers?: string[];
+    closeOnVerify?: boolean;
+    skipVerifyAnswer?: boolean;
   } = {},
 ) {
   fs.writeFileSync(
@@ -110,6 +152,7 @@ async function run(
     },
   );
   const events: Array<Record<string, unknown>> = [];
+  const verifyAnswers = [...(options.verifyAnswers ?? ['654321'])];
   let stderr = '',
     pending = '';
   child.stderr.on('data', (chunk) => (stderr += chunk));
@@ -120,28 +163,40 @@ async function run(
       const event = JSON.parse(pending.slice(0, newline));
       pending = pending.slice(newline + 1);
       events.push(event);
-      if (event.type === 'prompt')
+      if (event.type === 'prompt') {
+        if (event.id === 'verify_code' && options.closeOnVerify) {
+          child.stdin.end();
+          continue;
+        }
+        if (event.id === 'verify_code' && options.skipVerifyAnswer) continue;
         child.stdin.write(
           JSON.stringify({
             type: 'answer',
             id: event.id,
             value:
-              event.id === 'phone'
-                ? 'synthetic-phone'
-                : event.id === 'sms_code'
-                  ? 'synthetic-code'
-                  : 'synthetic-cookie-answer',
+              event.id === 'verify_code'
+                ? (verifyAnswers.shift() ?? '')
+                : event.id === 'phone'
+                  ? 'synthetic-phone'
+                  : event.id === 'sms_code'
+                    ? 'synthetic-code'
+                    : 'synthetic-cookie-answer',
           }) + '\n',
         );
+      }
     }
   });
   child.stdin.write(
     JSON.stringify({ type: 'start', app: 'test', method }) + '\n',
   );
+  const deadline = options.stopAfterMs
+    ? setTimeout(() => child.kill('SIGTERM'), options.stopAfterMs)
+    : undefined;
   const exit = await new Promise((resolve, reject) => {
     child.on('error', reject);
     child.on('close', resolve);
   });
+  clearTimeout(deadline);
   const log = path.join(tmp, 'calls.jsonl');
   const calls: Call[] = fs.existsSync(log)
     ? fs
@@ -154,11 +209,143 @@ async function run(
     if (path.basename(home).startsWith('happyclaw-catbus-'))
       expect(fs.existsSync(home)).toBe(false);
   }
-  return { events, stderr, exit, calls };
+  const verificationLog = path.join(tmp, 'verify-input.jsonl');
+  const verificationInputs = fs.existsSync(verificationLog)
+    ? fs
+        .readFileSync(verificationLog, 'utf8')
+        .trim()
+        .split('\n')
+        .map((line) => JSON.parse(line))
+    : [];
+  return { events, stderr, exit, calls, verificationInputs };
 }
 const cookieHeader = defaultCookies
   .map((c) => `${c.name}=${c.value}`)
   .join('; ');
+
+test.each(['qrcode', 'sms'])(
+  '%s keeps stdin open for xhs verification, retries and returns credentials through the protocol',
+  async (method) => {
+    const r = await run(method, {
+      verify: {},
+      verifyAnswers: ['111111', '654321'],
+      args: ['--map', 'cookie=cookies_str', '--only-mapped', '--no-install'],
+    });
+    expect(r.exit).toBe(0);
+    expect(r.verificationInputs).toEqual(['111111', '654321']);
+    expect(r.events.filter((e) => e.id === 'verify_code')).toEqual([
+      {
+        type: 'prompt',
+        id: 'verify_code',
+        kind: 'code',
+        label: '短信验证码（已发送到 138****8000）',
+      },
+      {
+        type: 'prompt',
+        id: 'verify_code',
+        kind: 'code',
+        label: '短信验证码（还剩 2 次）',
+      },
+    ]);
+    expect(r.events.at(-1)).toMatchObject({
+      type: 'result',
+      values: { cookies_str: cookieHeader },
+    });
+    for (const secret of ['111111', '654321', 'retry-private', '\u001b'])
+      expect(JSON.stringify(r.events)).not.toContain(secret);
+    expect(r.stderr).toBe('');
+  },
+);
+test.each([
+  null,
+  '13800138000',
+  'token=private;',
+  '1234567890123456789012345678901234*',
+])('verification phone %j uses a safe generic label', async (phone) => {
+  const r = await run('qrcode', { verify: { phone }, args: ['--no-install'] });
+  expect(r.exit).toBe(0);
+  expect(r.events).toContainEqual({
+    type: 'prompt',
+    id: 'verify_code',
+    kind: 'code',
+    label: '短信验证码（已发送到 账号绑定的手机）',
+  });
+  expect(JSON.stringify(r.events)).not.toContain('13800138000');
+  expect(JSON.stringify(r.events)).not.toContain('private');
+});
+test.each([{ verifyAnswers: [] }, { verifyAnswers: ['111111', '222222'] }])(
+  'empty verification answer abandons login, including after retry: %j',
+  async ({ verifyAnswers }) => {
+    const r = await run('qrcode', { verify: {}, verifyAnswers });
+    expect(r.exit).toBe(1);
+    expect(r.verificationInputs).toEqual([...verifyAnswers, '']);
+    expect(r.events.at(-1)).toEqual({
+      type: 'error',
+      code: 'RISK_CONTROL',
+      message: '没有输入短信验证码，已放弃验证',
+    });
+    expect(r.calls).toHaveLength(1);
+  },
+);
+test('three wrong verification codes produce a sanitized terminal error', async () => {
+  const r = await run('qrcode', {
+    verify: {},
+    verifyAnswers: ['111111', '222222', '333333'],
+  });
+  expect(r.exit).toBe(1);
+  expect(
+    r.events.filter((e) => e.id === 'verify_code').map((e) => e.label),
+  ).toEqual([
+    '短信验证码（已发送到 138****8000）',
+    '短信验证码（还剩 2 次）',
+    '短信验证码（还剩 1 次）',
+  ]);
+  expect(r.events.at(-1)).toMatchObject({
+    type: 'error',
+    code: 'RISK_CONTROL',
+    message: '小红书短信验证失败：验证码错误',
+  });
+  expect(r.calls).toHaveLength(1);
+});
+test('rejects multiline verification input instead of injecting extra answers', async () => {
+  const r = await run('qrcode', {
+    verify: {},
+    verifyAnswers: ['111111\n654321'],
+  });
+  expect(r.exit).toBe(1);
+  expect(r.events.at(-1)).toEqual({
+    type: 'error',
+    message: 'Verification code must be a single line',
+  });
+  expect(r.verificationInputs).toEqual([]);
+});
+test('helper input EOF while awaiting verification terminates and cleans up', async () => {
+  const r = await run('qrcode', { verify: {}, closeOnVerify: true });
+  expect(r.exit).toBe(1);
+  expect(r.events.at(-1)).toEqual({ type: 'error', message: 'Input closed' });
+});
+test('catbus exiting during a pending verification prompt does not hang', async () => {
+  const r = await run('qrcode', {
+    verify: { exitWhileWaiting: true },
+    skipVerifyAnswer: true,
+  });
+  expect(r.exit).toBe(1);
+  expect(r.events.at(-1)).toEqual({
+    type: 'error',
+    code: 'RISK_CONTROL',
+    message: '验证会话已结束',
+  });
+});
+test('overall cancellation during verification kills catbus and removes private credentials', async () => {
+  const r = await run('qrcode', {
+    verify: {},
+    skipVerifyAnswer: true,
+    stopAfterMs: 800,
+  });
+  expect(r.exit).not.toBe(0);
+  expect(r.events.some((e) => e.id === 'verify_code')).toBe(true);
+  expect(r.events.some((e) => e.type === 'result')).toBe(false);
+});
 function store(home = path.join(tmp, '.catbus'), platform = 'xhs') {
   return path.join(home, 'auth', platform, 'web');
 }
@@ -208,10 +395,15 @@ test.each(['qrcode', 'sms', 'cookie'])(
           image: expect.stringMatching(/^data:image\/png;base64,/),
         }),
       );
-    if (method === 'sms')
+    if (method === 'sms') {
       expect(
         events.filter((e) => e.type === 'prompt').map((e) => e.id),
       ).toEqual(['phone', 'sms_code']);
+      expect(events).toContainEqual({
+        type: 'status',
+        message: '短信验证码已发送',
+      });
+    }
     if (method === 'cookie')
       expect(events).toContainEqual(
         expect.objectContaining({
@@ -477,3 +669,236 @@ test('the standalone helper also runs when invoked through a symlink', async () 
   expect(result.exit).toBe(0);
   expect(result.events.at(-1)).toMatchObject({ type: 'result' });
 });
+
+const expired = {
+  code: 'AUTH_REQUIRED',
+  message: '二维码已过期',
+  hint: '重新执行 catbus xianyu auth login',
+};
+test.each(['xhs', 'xianyu'])(
+  '%s refreshes expired QR codes up to three times and emits each QR',
+  async (platform) => {
+    const r = await run('qrcode', {
+      platform,
+      qrErrors: [expired, expired, expired],
+      args: ['--no-install'],
+    });
+    expect(r.exit).toBe(0);
+    expect(r.calls.filter((c) => c.args.includes('qrcode'))).toHaveLength(4);
+    expect(r.events.filter((e) => e.type === 'qr')).toHaveLength(4);
+    expect(r.events.filter((e) => e.message === '二维码已过期')).toHaveLength(
+      3,
+    );
+    expect(r.events.at(-1)?.type).toBe('result');
+  },
+);
+test('four expired attempts fail clearly without installing or retrying again', async () => {
+  const r = await run('qrcode', { qrErrors: Array(5).fill(expired) });
+  expect(r.exit).toBe(1);
+  expect(r.calls).toHaveLength(4);
+  expect(r.events.filter((e) => e.type === 'qr')).toHaveLength(4);
+  expect(r.events.at(-1)).toEqual({
+    type: 'error',
+    code: 'AUTH_REQUIRED',
+    message: '二维码已过期，已重新获取 3 次，请重新开始登录',
+    hint: expired.hint,
+  });
+  expect(fs.existsSync(store())).toBe(false);
+});
+test('recognizes an explicit QR_EXPIRED code without an expiry message', async () => {
+  const r = await run('qrcode', {
+    qrErrors: [{ code: 'QR_EXPIRED', message: 'Please retry' }],
+    args: ['--no-install'],
+  });
+  expect(r.exit).toBe(0);
+  expect(r.events.filter((e) => e.type === 'qr')).toHaveLength(2);
+});
+test.each([
+  {
+    code: 'RISK_CONTROL',
+    message: '小红书要求人机验证（HTTP 471）',
+    hint: '在浏览器里完成验证',
+  },
+  { code: 'RISK_CONTROL', message: '没有输入短信验证码，已放弃验证' },
+  { code: 'CONFIRM_REQUIRED', message: '已取消' },
+  { code: 'AUTH_REQUIRED', message: '扫码超时' },
+  { code: 'AUTH_EXPIRED', message: 'cookie 已过期' },
+])(
+  'does not retry unrelated QR login failure $code: $message',
+  async (error) => {
+    const r = await run('qrcode', { qrErrors: [error] });
+    expect(r.exit).toBe(1);
+    expect(r.calls).toHaveLength(1);
+    expect(r.events.at(-1)).toEqual({ type: 'error', ...error });
+  },
+);
+test('cookie failures are never retried even if the message mentions QR expiry', async () => {
+  const r = await run('cookie', { loginError: expired });
+  expect(r.calls).toHaveLength(1);
+  expect(r.events.at(-1)).toEqual({ type: 'error', ...expired });
+});
+test('the original overall deadline can terminate a retry and cleans the private store', async () => {
+  const r = await run('qrcode', {
+    qrErrors: Array(4).fill(expired),
+    qrDelay: 400,
+    stopAfterMs: 900,
+  });
+  expect(r.exit).not.toBe(0);
+  expect(r.calls.length).toBeGreaterThanOrEqual(2);
+  expect(r.calls.length).toBeLessThan(4);
+  expect(r.events.some((e) => e.type === 'result')).toBe(false);
+});
+test.each(['xhs', 'xianyu'])(
+  '%s only maps complete known stderr lines to constant statuses (including split UTF-8)',
+  async (platform) => {
+    const instruction =
+      platform === 'xhs'
+        ? '请用小红书 App 扫码并确认'
+        : '请用闲鱼 App 扫码（左上角 → 扫一扫）并确认';
+    const r = await run('qrcode', {
+      platform,
+      args: ['--no-install'],
+      progress: [
+        `[catbus] ${instruction}。二维码图片：/private/secret-path\n`,
+        '[catbus] 已扫',
+        '码，请在手机上确认\n',
+        '[catbus] 已扫码，请在手机上确认 cookie=private;\n',
+        '[catbus:debug] 扫码状态：SCANNED {"token":"private"}\n',
+        '[catbus] 小红书要求短信验证（verifyType 120），正在准备验证…\n',
+        '[catbus] 验证码已发送到 13800138000，请输入 6 位短信验证码（空行放弃）：\n',
+        '[catbus] 短信验证通过，继续登录\n',
+        'x'.repeat(20000),
+        '\nunknown log token=private;\n',
+      ],
+    });
+    expect(r.exit).toBe(0);
+    expect(r.events).toContainEqual({
+      type: 'status',
+      message: '已扫码，等待确认',
+    });
+    expect(r.events.some((e) => e.message === '小红书要求短信验证')).toBe(
+      platform === 'xhs',
+    );
+    const text = JSON.stringify(r.events);
+    for (const secret of [
+      'private',
+      'secret-path',
+      '13800138000',
+      'unknown log',
+      'QR terminal art',
+      'catbus:debug',
+    ])
+      expect(text).not.toContain(secret);
+    expect(r.stderr).toBe('');
+  },
+);
+test('sanitizes structured error code, message and hint; drops detail and all stderr', async () => {
+  const hex = 'abcdef0123456789abcdef0123456789';
+  const base64 = 'AbCdEfGhIjKlMnOpQrStUvWxYz0123456789+/==';
+  const message = `需要验证 session=short-private; token: "short-token" ${hex} ${base64} 13800138000 +1 (415) 555-1234`;
+  const r = await run('qrcode', {
+    qrErrors: [
+      {
+        code: 'RISK_CONTROL',
+        message,
+        hint: message,
+        detail: { cookie: 'detail-private' },
+      },
+    ],
+    progress: ['stderr-private\n'],
+  });
+  expect(r.exit).toBe(1);
+  const error = r.events.at(-1)!;
+  expect(error.code).toBe('RISK_CONTROL');
+  expect(error.message).toContain('需要验证');
+  expect(error.message).toContain('[REDACTED]');
+  expect(error.hint).toBe(error.message);
+  expect(error).not.toHaveProperty('detail');
+  const text = JSON.stringify(r.events);
+  for (const secret of [
+    'short-private',
+    'short-token',
+    hex,
+    base64,
+    '13800138000',
+    '415',
+    'detail-private',
+    'stderr-private',
+  ])
+    expect(text).not.toContain(secret);
+  expect(r.stderr).toBe('');
+});
+test.each([
+  'not JSON: token=private;',
+  'null',
+  '{}',
+  '{"ok":false,"error":{"detail":"private"}}',
+])(
+  'invalid stdout error envelope %s has safe fallback diagnostics',
+  async (invalidOutput) => {
+    const r = await run('cookie', { invalidOutput });
+    expect(r.exit).toBe(1);
+    expect(r.events.at(-1)).toEqual({
+      type: 'error',
+      code: 'CATBUS_FAILED',
+      message: 'Catbus command failed without a valid JSON error envelope',
+    });
+    expect(JSON.stringify(r.events)).not.toContain('private');
+  },
+);
+test.each([false, true])(
+  'repeatable mappings rename results with only-mapped=%s',
+  async (only) => {
+    const r = await run('cookie', {
+      args: [
+        '--map',
+        'cookie=cookies_str',
+        '--map',
+        'user_id=ACCOUNT_ID',
+        ...(only ? ['--only-mapped'] : []),
+      ],
+    });
+    expect(r.exit).toBe(0);
+    expect(r.events.at(-1)?.values).toEqual({
+      cookies_str: cookieHeader,
+      ACCOUNT_ID: 'synthetic-user',
+      ...(only ? {} : { nickname: 'Synthetic' }),
+    });
+    expect(r.calls.at(-3)?.stdin).toBe(cookieHeader);
+  },
+);
+test('--only-mapped emits only the explicitly selected existing vault key', async () => {
+  const r = await run('cookie', {
+    args: ['--map', 'cookie=cookies_str', '--only-mapped', '--no-install'],
+  });
+  expect(r.exit).toBe(0);
+  expect(r.events.at(-1)?.values).toEqual({ cookies_str: cookieHeader });
+});
+test.each([
+  ['--only-mapped'],
+  ['--map', 'cookie'],
+  ['--map', 'cookie='],
+  ['--map', '=cookies'],
+  ['--map', 'cookie=bad key'],
+  ['--map', 'cookie=bad\nkey'],
+  ['--map', 'cookie=bad=key'],
+  ['--map', 'cookie=1bad'],
+  ['--map', 'cookie=__proto__'],
+  ['--map', 'cookie=constructor'],
+  ['--map', '__proto__=cookies'],
+  ['--map', 'unknown=cookies'],
+  ['--map', `cookie=${'a'.repeat(129)}`],
+  ['--map', 'cookie=A', '--map', 'cookie=B'],
+  ['--map', 'cookie=A', '--map', 'user_id=A'],
+  ['--map', 'cookie=nickname'],
+  ['--unknown-option'],
+])(
+  'rejects invalid or colliding mappings before spawning: %j',
+  async (...args) => {
+    const r = await run('cookie', { args });
+    expect(r.exit).toBe(1);
+    expect(r.calls).toHaveLength(0);
+    expect(r.events.at(-1)).toMatchObject({ type: 'error', code: 'USAGE' });
+    expect(r.stderr).toBe('');
+  },
+);
