@@ -854,25 +854,26 @@ Web 持久设置 > 环境变量 > 代码默认值
 
 常用环境变量：
 
-| 变量                                 | 默认值                            | 说明                                                                  |
-| ------------------------------------ | --------------------------------- | --------------------------------------------------------------------- |
-| `WEB_PORT`                           | `3000`                            | HTTP、WebSocket 端口                                                  |
-| `WEB_SESSION_SECRET`                 | 自动生成并持久化                  | Cookie 签名                                                           |
-| `CONTAINER_IMAGE`                    | `riba2534/happyclaw-agent:latest` | GitHub Actions 发布的 Runner 镜像                                     |
-| `CONTAINER_TIMEOUT`                  | `1800000`                         | Runner 无输出看门狗                                                   |
-| `IDLE_TIMEOUT`                       | `1800000`                         | 暖 Runner 空闲时间                                                    |
-| `STUCK_RUNNER_FORCE_RESTART_MINUTES` | `10`                              | IPC 债务强制恢复上限（4–120 分钟）；后台工作扣住结果的前 2 小时不适用 |
-| `MAX_CONCURRENT_CONTAINERS`          | `20`                              | Docker 并发                                                           |
-| `CONTAINER_MEMORY_LIMIT`             | 不限制                            | 单个容器内存上限，须带单位，同设 swap                                 |
-| `MAX_FILE_SIZE_MB`                   | `50`                              | Web/IM 入站文件上限                                                   |
-| `CORS_ALLOWED_ORIGINS`               | 仅 localhost                      | WebSocket Origin 白名单                                               |
-| `TRUST_PROXY`                        | `false`                           | 是否信任反向代理来源头                                                |
-| `TZ`                                 | 系统时区                          | 调度时区；无效值回退并告警                                            |
-| `HAPPYCLAW_DEPLOYMENT_MODE`          | `multi_user`                      | 部署方式；Web 设置保存过的值优先（逐键）                              |
-| `HAPPYCLAW_WORKSPACE_ROOT`           | `~/happyclaw`                     | 新建 Host 工作区的根目录；Web 设置保存过的值优先（逐键）              |
-| `OFFICE_PREVIEW_STIRLING_URL`        | 未设置                            | Office 预览转换服务（Stirling-PDF 兼容），设置后优先使用              |
-| `OFFICE_PREVIEW_SOFFICE_BIN`         | 未设置                            | 本机 soffice 绝对路径；只有显式设置才启用，在宿主机以服务身份解析文档 |
-| `WEB_PUSH_SUBJECT`                   | 本项目 GitHub 地址                | Web Push 的 VAPID 联系地址（`mailto:` 或 `https://`）                 |
+| 变量                                 | 默认值                            | 说明                                                                   |
+| ------------------------------------ | --------------------------------- | ---------------------------------------------------------------------- |
+| `WEB_PORT`                           | `3000`                            | HTTP、WebSocket 端口                                                   |
+| `WEB_SESSION_SECRET`                 | 自动生成并持久化                  | Cookie 签名                                                            |
+| `CONTAINER_IMAGE`                    | `riba2534/happyclaw-agent:latest` | GitHub Actions 发布的 Runner 镜像                                      |
+| `CONTAINER_TIMEOUT`                  | `1800000`                         | Runner 无输出看门狗                                                    |
+| `IDLE_TIMEOUT`                       | `1800000`                         | 暖 Runner 空闲时间                                                     |
+| `STUCK_RUNNER_FORCE_RESTART_MINUTES` | `10`                              | IPC 债务强制恢复上限（4–120 分钟）；后台工作扣住结果的前 2 小时不适用  |
+| `MAX_CONCURRENT_CONTAINERS`          | `20`                              | Docker 并发                                                            |
+| `CONTAINER_MEMORY_LIMIT`             | 不限制                            | 单个容器内存上限，须带单位，同设 swap                                  |
+| `MAX_FILE_SIZE_MB`                   | `50`                              | Web/IM 入站文件上限                                                    |
+| `CORS_ALLOWED_ORIGINS`               | 仅 localhost                      | WebSocket Origin 白名单                                                |
+| `TRUST_PROXY`                        | `false`                           | 是否信任反向代理来源头                                                 |
+| `TZ`                                 | 系统时区                          | 调度时区；无效值回退并告警                                             |
+| `HAPPYCLAW_DEPLOYMENT_MODE`          | `multi_user`                      | 部署方式；Web 设置保存过的值优先（逐键）                               |
+| `HAPPYCLAW_CREDENTIAL_SYNC_ROOTS`    | 未设置                            | 关联凭据文件白名单根目录，冒号分隔；未设置时禁用同步，见 `docs/API.md` |
+| `HAPPYCLAW_WORKSPACE_ROOT`           | `~/happyclaw`                     | 新建 Host 工作区的根目录；Web 设置保存过的值优先（逐键）               |
+| `OFFICE_PREVIEW_STIRLING_URL`        | 未设置                            | Office 预览转换服务（Stirling-PDF 兼容），设置后优先使用               |
+| `OFFICE_PREVIEW_SOFFICE_BIN`         | 未设置                            | 本机 soffice 绝对路径；只有显式设置才启用，在宿主机以服务身份解析文档  |
+| `WEB_PUSH_SUBJECT`                   | 本项目 GitHub 地址                | Web Push 的 VAPID 联系地址（`mailto:` 或 `https://`）                  |
 
 其余 `OFFICE_PREVIEW_*`（密钥文件、大小、超时、缓存上限）见 `DEPLOYMENT.md`。
 

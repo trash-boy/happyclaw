@@ -1,4 +1,17 @@
 import path from 'node:path';
+import fs from 'node:fs';
+import { DATA_DIR } from './data-directory.js';
+import {
+  CredentialSourceError,
+  credentialFileHash,
+  parseSourceFile,
+  readCredentialSource,
+  rewriteSourceFile,
+  validateCredentialSourcePath,
+  writeCredentialSource,
+  type SourceFormat,
+  type SourceEdit,
+} from './credential-source-file.js';
 import crypto from 'node:crypto';
 import type Database from 'better-sqlite3';
 import {
@@ -10,6 +23,9 @@ import { registerCredentialSecret } from './credential-redaction.js';
 
 let vaultKeyFile: string | undefined;
 let database: Database.Database | null = null;
+let sourceDataDir = DATA_DIR;
+let syncingSource = false;
+let batchingEntries = false;
 function db(): Database.Database {
   if (!database) throw new Error('Credential store is not initialized');
   return database;
@@ -20,6 +36,8 @@ export function initCredentialStore(
   connection: Database.Database | null,
   dataDir?: string,
 ): void {
+  stopCredentialSourceWatchers();
+  sourceDataDir = dataDir ?? DATA_DIR;
   vaultKeyFile = dataDir
     ? path.join(dataDir, 'config', 'credential-vault.key')
     : undefined;
@@ -52,6 +70,31 @@ export function initCredentialStore(
       expires_at INTEGER NOT NULL
     );
   `);
+  // v96: additive and idempotent for both fresh databases and v95 upgrades.
+  connection.exec(`CREATE TABLE IF NOT EXISTS credential_sources (
+    id TEXT PRIMARY KEY, app_id TEXT NOT NULL REFERENCES credential_apps(id) ON DELETE CASCADE,
+    path TEXT NOT NULL UNIQUE, format TEXT NOT NULL CHECK(format IN ('dotenv','json')),
+    key_prefix TEXT, created_at TEXT NOT NULL, last_synced_at TEXT, last_error TEXT, last_file_hash TEXT
+  );`);
+  const columns = connection
+    .prepare('PRAGMA table_info(credential_entries)')
+    .all() as Array<{ name: string }>;
+  for (const [name, type] of [
+    ['source_id', 'TEXT REFERENCES credential_sources(id) ON DELETE SET NULL'],
+    ['source_key', 'TEXT'],
+    ['source_mapping', 'TEXT'],
+    [
+      'source_missing',
+      'INTEGER NOT NULL DEFAULT 0 CHECK(source_missing IN (0,1))',
+    ],
+  ])
+    if (!columns.some((column) => column.name === name))
+      connection.exec(
+        `ALTER TABLE credential_entries ADD COLUMN ${name} ${type}`,
+      );
+  connection.exec(
+    'CREATE INDEX IF NOT EXISTS idx_credential_entries_source ON credential_entries(source_id)',
+  );
 }
 export interface CredentialApp {
   id: string;
@@ -65,6 +108,10 @@ export interface CredentialApp {
   updated_at: string;
 }
 interface Entry {
+  source_id: string | null;
+  source_key: string | null;
+  source_mapping: string | null;
+  source_missing: number;
   id: string;
   app_id: string;
   key: string;
@@ -118,10 +165,17 @@ export function listCredentialApps(user: string) {
     .all(user) as CredentialApp[];
   return apps.map((app) => ({
     ...app,
+    sources: listCredentialSources(user, app.id),
     entries: entries(app.id).map(
-      ({ encrypted_value: _value, key_id: _key, ...entry }) => ({
+      ({
+        encrypted_value: _value,
+        key_id: _key,
+        source_mapping: _mapping,
+        ...entry
+      }) => ({
         ...entry,
         expose_to_agents: !!entry.expose_to_agents,
+        source_missing: !!entry.source_missing,
         masked_value: '••••••••',
       }),
     ),
@@ -178,6 +232,9 @@ export function updateCredentialApp(
   })();
 }
 export function deleteCredentialApp(user: string, id: string): void {
+  getCredentialApp(user, id);
+  if (listCredentialSources(user, id).length)
+    throw new CredentialSourceError('SOURCE_UNLINK_REQUIRED');
   db().transaction(() => {
     getCredentialApp(user, id);
     db().prepare('DELETE FROM credential_entries WHERE app_id=?').run(id);
@@ -194,7 +251,12 @@ export function putCredentialEntry(
   key: string,
   input: EntryInput,
 ): void {
+  const finishWrites =
+    !syncingSource && !batchingEntries && input.value !== undefined
+      ? writeLinkedEntries(user, appId, new Map([[key, input.value]]))
+      : () => {};
   db().transaction(() => {
+    finishWrites();
     getCredentialApp(user, appId);
     const previous = db()
       .prepare('SELECT * FROM credential_entries WHERE app_id=? AND key=?')
@@ -236,7 +298,13 @@ export function putCredentialEntry(
     db()
       .prepare('UPDATE credential_apps SET updated_at=? WHERE id=?')
       .run(now, appId);
-    audit(user, user, appId, key, previous ? 'entry_update' : 'entry_create');
+    if (!syncingSource)
+      audit(user, user, appId, key, previous ? 'entry_update' : 'entry_create');
+    const current = db()
+      .prepare('SELECT * FROM credential_entries WHERE id=?')
+      .get(id) as Entry;
+    if (current.expose_to_agents)
+      registerCredentialSecret(decryptEntry(user, current));
   })();
 }
 function getEntry(user: string, appId: string, id: string): Entry {
@@ -260,7 +328,12 @@ export function deleteCredentialEntry(
   appId: string,
   id: string,
 ): void {
+  const target = getEntry(user, appId, id);
+  const finishWrites = !batchingEntries
+    ? writeLinkedEntries(user, appId, new Map([[target.key, undefined]]))
+    : () => {};
   db().transaction(() => {
+    finishWrites();
     const entry = getEntry(user, appId, id);
     db()
       .prepare('DELETE FROM credential_entries WHERE app_id=? AND id=?')
@@ -277,15 +350,18 @@ function readValue(
   actor: string,
   action: string,
 ): string {
-  const value = decryptCredential(
+  const value = decryptEntry(user, entry);
+  audit(user, actor, entry.app_id, entry.key, action);
+  registerCredentialSecret(value);
+  return value;
+}
+function decryptEntry(user: string, entry: Entry): string {
+  return decryptCredential(
     entry.encrypted_value,
     `${user}:${entry.app_id}:${entry.id}`,
     entry.key_id,
     vaultKeyFile,
   );
-  audit(user, actor, entry.app_id, entry.key, action);
-  registerCredentialSecret(value);
-  return value;
 }
 export function revealCredential(
   user: string,
@@ -300,15 +376,26 @@ export function bulkCredentialValues(
   appId: string,
   values: Record<string, string>,
 ): void {
-  db().transaction(() => {
-    getCredentialApp(user, appId);
-    for (const entry of entries(appId))
-      if (!Object.hasOwn(values, entry.key))
-        deleteCredentialEntry(user, appId, entry.id);
-    for (const [key, value] of Object.entries(values))
-      putCredentialEntry(user, appId, key, { value });
-    audit(user, user, appId, null, 'bulk_update');
-  })();
+  getCredentialApp(user, appId);
+  const edits = new Map<string, string | undefined>(Object.entries(values));
+  for (const entry of entries(appId))
+    if (!Object.hasOwn(values, entry.key)) edits.set(entry.key, undefined);
+  const finishWrites = writeLinkedEntries(user, appId, edits);
+  batchingEntries = true;
+  try {
+    db().transaction(() => {
+      finishWrites();
+      getCredentialApp(user, appId);
+      for (const entry of entries(appId))
+        if (!Object.hasOwn(values, entry.key))
+          deleteCredentialEntry(user, appId, entry.id);
+      for (const [key, value] of Object.entries(values))
+        putCredentialEntry(user, appId, key, { value });
+      audit(user, user, appId, null, 'bulk_update');
+    })();
+  } finally {
+    batchingEntries = false;
+  }
 }
 export function credentialAudit(
   user: string,
@@ -327,7 +414,9 @@ export function listAgentCredentials(user: string) {
     .map((app) => ({
       app: app.slug,
       name: app.name,
-      keys: app.entries.filter((e) => e.expose_to_agents).map((e) => e.key),
+      keys: app.entries
+        .filter((e) => e.expose_to_agents && !e.source_missing)
+        .map((e) => e.key),
     }))
     .filter((app) => app.keys.length);
 }
@@ -340,7 +429,7 @@ export function getAgentCredential(
   const row = db()
     .prepare(
       `SELECT e.* FROM credential_entries e JOIN credential_apps a ON a.id=e.app_id
-    WHERE a.user_id=? AND a.slug=? AND e.key=? AND e.expose_to_agents=1`,
+    WHERE a.user_id=? AND a.slug=? AND e.key=? AND e.expose_to_agents=1 AND e.source_missing=0`,
     )
     .get(user, app, key) as Entry | undefined;
   if (!row) throw new CredentialNotFound();
@@ -355,7 +444,7 @@ export function credentialEnvironment(
   const rows = db()
     .prepare(
       `SELECT e.* FROM credential_entries e JOIN credential_apps a ON a.id=e.app_id JOIN users u ON u.id=a.user_id
-    WHERE a.user_id=? AND u.status='active' AND u.role!='guest' AND e.expose_to_agents=1 AND e.env_var_name IS NOT NULL ORDER BY a.slug,e.key`,
+    WHERE a.user_id=? AND u.status='active' AND u.role!='guest' AND e.expose_to_agents=1 AND e.source_missing=0 AND e.env_var_name IS NOT NULL ORDER BY a.slug,e.key`,
     )
     .all(user) as Entry[];
   for (const row of rows) {
@@ -431,4 +520,403 @@ export function redeemNativePairCode(
     | { user_id: string; expires_at: number }
     | undefined;
   return row && row.expires_at > now ? row.user_id : null;
+}
+
+export interface CredentialSource {
+  id: string;
+  app_id: string;
+  path: string;
+  format: SourceFormat;
+  key_prefix: string | null;
+  created_at: string;
+  last_synced_at: string | null;
+  last_error: string | null;
+  last_file_hash: string | null;
+}
+export function listCredentialSources(
+  user: string,
+  appId: string,
+): CredentialSource[] {
+  getCredentialApp(user, appId);
+  return db()
+    .prepare(
+      'SELECT * FROM credential_sources WHERE app_id=? ORDER BY created_at,id',
+    )
+    .all(appId) as CredentialSource[];
+}
+function getSource(user: string, appId: string, id: string): CredentialSource {
+  const source = listCredentialSources(user, appId).find(
+    (item) => item.id === id,
+  );
+  if (!source) throw new CredentialNotFound();
+  return source;
+}
+function sourceFailure(error: unknown): string {
+  return error instanceof CredentialSourceError
+    ? error.code
+    : 'SOURCE_UNREADABLE';
+}
+export function syncCredentialSource(
+  user: string,
+  appId: string,
+  id: string,
+  roots?: string,
+): CredentialSource {
+  const source = getSource(user, appId, id);
+  try {
+    const { content } = readCredentialSource(source.path, roots, sourceDataDir);
+    const hash = credentialFileHash(content);
+    const now = new Date().toISOString();
+    if (hash === source.last_file_hash) {
+      for (const entry of entries(appId))
+        if (
+          entry.source_id === id &&
+          entry.expose_to_agents &&
+          !entry.source_missing
+        )
+          registerCredentialSecret(decryptEntry(user, entry));
+      db()
+        .prepare(
+          'UPDATE credential_sources SET last_synced_at=?,last_error=NULL WHERE id=?',
+        )
+        .run(now, id);
+      return getSource(user, appId, id);
+    }
+    const parsed = parseSourceFile(content, source.format);
+    const incoming = parsed.map((item) => ({
+      ...item,
+      vaultKey: (source.key_prefix ?? '') + item.key,
+    }));
+    if (incoming.some((item) => item.vaultKey.length > 128))
+      throw new CredentialSourceError('SOURCE_INVALID_ENTRIES');
+    const previous = entries(appId);
+    if (
+      incoming.some((item) =>
+        previous.some(
+          (entry) =>
+            entry.key === item.vaultKey &&
+            entry.source_id &&
+            entry.source_id !== id,
+        ),
+      )
+    )
+      throw new CredentialSourceError('SOURCE_KEY_COLLISION');
+    db().transaction(() => {
+      syncingSource = true;
+      try {
+        for (const item of incoming) {
+          const old = previous.find((entry) => entry.key === item.vaultKey);
+          const changed =
+            !old ||
+            decryptEntry(user, old) !== item.value ||
+            !!old.source_missing ||
+            old.source_id !== id ||
+            old.source_mapping !== JSON.stringify(item.mapping);
+          if (changed) {
+            putCredentialEntry(user, appId, item.vaultKey, {
+              value: item.value,
+            });
+            db()
+              .prepare(
+                'UPDATE credential_entries SET source_id=?,source_key=?,source_mapping=?,source_missing=0 WHERE app_id=? AND key=?',
+              )
+              .run(
+                id,
+                item.mapping.key,
+                JSON.stringify(item.mapping),
+                appId,
+                item.vaultKey,
+              );
+            audit(user, 'source', appId, item.vaultKey, 'source_sync');
+          }
+          // Register exposed refreshes even before the next release to an agent.
+          if (old?.expose_to_agents) registerCredentialSecret(item.value);
+        }
+        for (const old of previous)
+          if (
+            old.source_id === id &&
+            !old.source_missing &&
+            !incoming.some((item) => item.vaultKey === old.key)
+          ) {
+            db()
+              .prepare(
+                'UPDATE credential_entries SET source_missing=1,updated_at=?,updated_by=? WHERE id=?',
+              )
+              .run(now, 'source', old.id);
+            audit(user, 'source', appId, old.key, 'source_sync');
+          }
+        db()
+          .prepare(
+            'UPDATE credential_sources SET last_file_hash=?,last_synced_at=?,last_error=NULL WHERE id=?',
+          )
+          .run(hash, now, id);
+      } finally {
+        syncingSource = false;
+      }
+    })();
+    return getSource(user, appId, id);
+  } catch (error) {
+    db()
+      .prepare('UPDATE credential_sources SET last_error=? WHERE id=?')
+      .run(sourceFailure(error), id);
+    throw error instanceof CredentialSourceError
+      ? error
+      : new CredentialSourceError('SOURCE_UNREADABLE');
+  }
+}
+/** Caller enforces admin. Canonical paths are globally unique to avoid competing writers. */
+export function createCredentialSource(
+  user: string,
+  appId: string,
+  input: { path: string; format: SourceFormat; key_prefix?: string },
+  roots?: string,
+): CredentialSource {
+  getCredentialApp(user, appId);
+  const file = validateCredentialSourcePath(input.path, roots, sourceDataDir);
+  const existing = db()
+    .prepare('SELECT * FROM credential_sources WHERE path=?')
+    .get(file) as CredentialSource | undefined;
+  if (existing) {
+    if (
+      existing.app_id !== appId ||
+      existing.format !== input.format ||
+      (existing.key_prefix ?? '') !== (input.key_prefix ?? '')
+    )
+      throw new CredentialSourceError('SOURCE_ALREADY_LINKED');
+    return syncCredentialSource(user, appId, existing.id, roots);
+  }
+  const id = crypto.randomUUID();
+  db().transaction(() => {
+    db()
+      .prepare(
+        'INSERT INTO credential_sources(id,app_id,path,format,key_prefix,created_at) VALUES(?,?,?,?,?,?)',
+      )
+      .run(
+        id,
+        appId,
+        file,
+        input.format,
+        input.key_prefix ?? null,
+        new Date().toISOString(),
+      );
+    syncCredentialSource(user, appId, id, roots);
+    audit(user, user, appId, null, 'source_create');
+  })();
+  reconcileSourceWatchers();
+  return getSource(user, appId, id);
+}
+export function deleteCredentialSource(
+  user: string,
+  appId: string,
+  id: string,
+): void {
+  getSource(user, appId, id);
+  db().transaction(() => {
+    // Unlink keeps the latest encrypted values and their exposure settings.
+    db()
+      .prepare(
+        'UPDATE credential_entries SET source_id=NULL,source_key=NULL,source_mapping=NULL,source_missing=0 WHERE source_id=?',
+      )
+      .run(id);
+    db().prepare('DELETE FROM credential_sources WHERE id=?').run(id);
+    audit(user, user, appId, null, 'source_delete');
+  })();
+  reconcileSourceWatchers();
+}
+/** Check every source before any bulk write; conflict import must survive the rejected edit. */
+function writeLinkedEntries(
+  user: string,
+  appId: string,
+  values: Map<string, string | undefined>,
+): () => void {
+  getCredentialApp(user, appId);
+  const linked = entries(appId).filter(
+    (entry) => entry.source_id && values.has(entry.key),
+  );
+  const plans: Array<{
+    source: CredentialSource;
+    content: string;
+    edits: SourceEdit[];
+  }> = [];
+  let conflict = false;
+  for (const source of listCredentialSources(user, appId)) {
+    const affected = linked.filter((entry) => entry.source_id === source.id);
+    if (!affected.length) continue;
+    let content: string;
+    try {
+      content = readCredentialSource(
+        source.path,
+        undefined,
+        sourceDataDir,
+      ).content;
+    } catch (error) {
+      const code = sourceFailure(error);
+      db()
+        .prepare('UPDATE credential_sources SET last_error=? WHERE id=?')
+        .run(code, source.id);
+      throw new CredentialSourceError(code);
+    }
+    if (credentialFileHash(content) !== source.last_file_hash) {
+      try {
+        syncCredentialSource(user, appId, source.id);
+      } catch {
+        /* last_error preserves safe error code; old values stay intact */
+      }
+      for (const entry of affected)
+        audit(user, user, appId, entry.key, 'source_conflict');
+      conflict = true;
+    } else
+      plans.push({
+        source,
+        content,
+        edits: affected.map((entry) => ({
+          mapping: JSON.parse(entry.source_mapping!),
+          value: values.get(entry.key),
+        })),
+      });
+  }
+  if (conflict) throw new CredentialSourceError('SOURCE_CHANGED');
+  const outputs = plans.map((plan) => ({
+    ...plan,
+    output: rewriteSourceFile(plan.content, plan.source.format, plan.edits),
+  }));
+  // Validate generated output before touching files (including JSON type reversibility).
+  for (const plan of outputs) parseSourceFile(plan.output, plan.source.format);
+  for (const plan of outputs) {
+    try {
+      writeCredentialSource(
+        plan.source.path,
+        plan.output,
+        plan.source.last_file_hash!,
+        undefined,
+        sourceDataDir,
+      );
+    } catch (error) {
+      if (
+        error instanceof CredentialSourceError &&
+        error.code === 'SOURCE_CHANGED'
+      ) {
+        try {
+          syncCredentialSource(user, appId, plan.source.id);
+        } catch {
+          /* safe error persisted */
+        }
+        for (const entry of linked.filter(
+          (entry) => entry.source_id === plan.source.id,
+        ))
+          audit(user, user, appId, entry.key, 'source_conflict');
+      }
+      // Earlier files may already have been replaced. Reconcile them before rejecting
+      // so a partial multi-file write cannot leave the vault stale behind a new hash.
+      for (const output of outputs) {
+        try {
+          syncCredentialSource(user, appId, output.source.id);
+        } catch {
+          /* safe status persisted */
+        }
+      }
+      throw error instanceof CredentialSourceError
+        ? error
+        : new CredentialSourceError('SOURCE_UNREADABLE');
+    }
+  }
+  // Commit hashes in the SAME SQLite transaction as the user's entry mutations.
+  return () => {
+    for (const plan of outputs) {
+      db()
+        .prepare(
+          'UPDATE credential_sources SET last_file_hash=?,last_synced_at=?,last_error=NULL WHERE id=?',
+        )
+        .run(
+          credentialFileHash(plan.output),
+          new Date().toISOString(),
+          plan.source.id,
+        );
+      for (const entry of linked.filter(
+        (entry) =>
+          entry.source_id === plan.source.id &&
+          values.get(entry.key) !== undefined,
+      ))
+        db()
+          .prepare('UPDATE credential_entries SET source_missing=0 WHERE id=?')
+          .run(entry.id);
+    }
+  };
+}
+
+let sourceRescan: ReturnType<typeof setInterval> | undefined;
+const sourceWatchers = new Map<string, fs.FSWatcher>();
+const sourceDebounces = new Map<string, ReturnType<typeof setTimeout>>();
+function allSources(): Array<CredentialSource & { user_id: string }> {
+  return db()
+    .prepare(
+      'SELECT s.*,a.user_id FROM credential_sources s JOIN credential_apps a ON a.id=s.app_id',
+    )
+    .all() as Array<CredentialSource & { user_id: string }>;
+}
+function safeSync(source: CredentialSource & { user_id: string }): void {
+  try {
+    syncCredentialSource(source.user_id, source.app_id, source.id);
+  } catch {
+    /* status stored; never log file contents or parser errors */
+  }
+}
+function reconcileSourceWatchers(): void {
+  if (!sourceRescan) return;
+  const sources = allSources();
+  for (const [id, watcher] of sourceWatchers)
+    if (!sources.some((source) => source.id === id)) {
+      watcher.close();
+      sourceWatchers.delete(id);
+      clearTimeout(sourceDebounces.get(id));
+      sourceDebounces.delete(id);
+    }
+  for (const source of sources)
+    if (!sourceWatchers.has(source.id)) {
+      try {
+        validateCredentialSourcePath(source.path, undefined, sourceDataDir);
+        const watcher = fs.watch(
+          path.dirname(source.path),
+          (_event, filename) => {
+            if (filename && filename.toString() !== path.basename(source.path))
+              return;
+            clearTimeout(sourceDebounces.get(source.id));
+            const timer = setTimeout(() => {
+              sourceDebounces.delete(source.id);
+              if (allSources().some((item) => item.id === source.id))
+                safeSync(source);
+            }, 1000);
+            timer.unref?.();
+            sourceDebounces.set(source.id, timer);
+          },
+        );
+        watcher.unref();
+        watcher.on('error', () => {
+          watcher.close();
+          sourceWatchers.delete(source.id);
+        });
+        sourceWatchers.set(source.id, watcher);
+      } catch {
+        /* fallback rescan retries validation and watcher registration */
+      }
+    }
+}
+export function startCredentialSourceWatchers(): void {
+  stopCredentialSourceWatchers();
+  if (!process.env.HAPPYCLAW_CREDENTIAL_SYNC_ROOTS) return;
+  for (const source of allSources()) safeSync(source);
+  sourceRescan = setInterval(() => {
+    for (const source of allSources()) safeSync(source);
+    reconcileSourceWatchers();
+  }, 60_000);
+  sourceRescan.unref?.();
+  reconcileSourceWatchers();
+}
+export function stopCredentialSourceWatchers(): void {
+  clearInterval(sourceRescan);
+  sourceRescan = undefined;
+  for (const watcher of sourceWatchers.values()) watcher.close();
+  sourceWatchers.clear();
+  for (const timer of sourceDebounces.values()) clearTimeout(timer);
+  sourceDebounces.clear();
 }

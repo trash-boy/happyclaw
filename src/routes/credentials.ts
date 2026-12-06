@@ -1,4 +1,11 @@
 import { Hono } from 'hono';
+import { CredentialSourceError } from '../credential-source-file.js';
+import {
+  createCredentialSource,
+  deleteCredentialSource,
+  listCredentialSources,
+  syncCredentialSource,
+} from '../credential-store.js';
 import { bodyLimit } from 'hono/body-limit';
 import { z } from 'zod';
 import { authMiddleware } from '../middleware/auth.js';
@@ -70,6 +77,18 @@ routes.use(
   }),
 );
 routes.onError((error, c) => {
+  if (error instanceof CredentialSourceError)
+    return c.json(
+      { error: error.message, code: error.code },
+      [
+        'SOURCE_CHANGED',
+        'SOURCE_ALREADY_LINKED',
+        'SOURCE_KEY_COLLISION',
+        'SOURCE_UNLINK_REQUIRED',
+      ].includes(error.code)
+        ? 409
+        : 400,
+    );
   if (error instanceof CredentialNotFound)
     return c.json({ error: error.message }, 404);
   if (error instanceof z.ZodError || error instanceof SyntaxError)
@@ -160,6 +179,66 @@ routes.delete('/apps/:appId/entries/:id', (c) => {
 routes.post('/apps/:appId/entries/:id/reveal', (c) =>
   c.json({
     value: revealCredential(
+      c.get('user').id,
+      c.req.param('appId'),
+      c.req.param('id'),
+    ),
+  }),
+);
+const sourceSchema = z
+  .object({
+    path: z.string().min(1).max(4096),
+    format: z.enum(['dotenv', 'json']),
+    key_prefix: z
+      .string()
+      .max(64)
+      .regex(/^[A-Za-z0-9_.-]*$/)
+      .optional(),
+  })
+  .strict();
+routes.get('/apps/:appId/sources', (c) =>
+  c.json({
+    sources: listCredentialSources(c.get('user').id, c.req.param('appId')),
+  }),
+);
+routes.post('/apps/:appId/sources', async (c) => {
+  if (c.get('user').role !== 'admin')
+    return c.json({ error: 'Admin required' }, 403);
+  return c.json(
+    {
+      source: createCredentialSource(
+        c.get('user').id,
+        c.req.param('appId'),
+        sourceSchema.parse(await c.req.json()),
+      ),
+    },
+    201,
+  );
+});
+routes.delete('/apps/:appId/sources/:id', (c) => {
+  if (c.get('user').role !== 'admin')
+    return c.json({ error: 'Admin required' }, 403);
+  deleteCredentialSource(
+    c.get('user').id,
+    c.req.param('appId'),
+    c.req.param('id'),
+  );
+  return c.json({ success: true });
+});
+// Collection DELETE is supported for clients using the documented collection URL.
+routes.delete('/apps/:appId/sources', async (c) => {
+  if (c.get('user').role !== 'admin')
+    return c.json({ error: 'Admin required' }, 403);
+  const { id } = z
+    .object({ id: z.string().uuid() })
+    .strict()
+    .parse(await c.req.json());
+  deleteCredentialSource(c.get('user').id, c.req.param('appId'), id);
+  return c.json({ success: true });
+});
+routes.post('/apps/:appId/sources/:id/sync', (c) =>
+  c.json({
+    source: syncCredentialSource(
       c.get('user').id,
       c.req.param('appId'),
       c.req.param('id'),

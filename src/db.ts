@@ -2633,7 +2633,8 @@ export function initDatabase(
   initAuthFactorStore(db);
   // v94 -> v95: per-user credential vault/audit and hashed native pair codes.
   // New additive tables; no existing secrets or sessions are rewritten.
-  initCredentialStore(db);
+  // v95 -> v96: linked credential sources and reversible per-entry mappings.
+  initCredentialStore(db, path.dirname(STORE_DIR));
 
   // v63 -> v64: early Feishu reply enrichment embedded quoted ancestors in
   // messages.content, leaking prompt scaffolding into Web history and then

@@ -89,3 +89,46 @@ test('metadata-only edits do not read or overwrite a saved secret', async () => 
   );
   expect(mocks.post).not.toHaveBeenCalled();
 });
+
+test('linked file status and manual sync are visible; add/remove are admin-only', async () => {
+  const { useAuthStore } = await import('../../stores/auth');
+  const apps = (await mocks.get()).apps;
+  apps[0].sources = [
+    {
+      id: 'source',
+      path: '/example/credentials/service.env',
+      format: 'dotenv',
+      last_synced_at: '2026-01-01T00:00:00Z',
+      last_error: 'SOURCE_PARSE_ERROR',
+    },
+  ];
+  apps[0].entries[0].source_id = 'source';
+  apps[0].entries[0].source_missing = true;
+  mocks.get.mockResolvedValue({ apps });
+  useAuthStore.setState({ user: { role: 'member' } as any });
+  await act(async () => root.render(<CredentialsSection />));
+  await click('查看');
+  expect(container.textContent).toContain('来自文件');
+  expect(container.textContent).toContain('文件中已不存在');
+  expect(container.textContent).toContain('SOURCE_PARSE_ERROR');
+  expect(container.querySelector('button[aria-label="解除关联"]')).toBeNull();
+  expect(
+    [...container.querySelectorAll('button')].some(
+      (button) => button.textContent === '关联文件',
+    ),
+  ).toBe(false);
+  await click('立即同步');
+  expect(mocks.post).toHaveBeenCalledWith(
+    '/api/credentials/apps/app/sources/source/sync',
+    {},
+  );
+  await act(async () =>
+    useAuthStore.setState({ user: { role: 'admin' } as any }),
+  );
+  expect(
+    container.querySelector('button[aria-label="解除关联"]'),
+  ).not.toBeNull();
+  await click('关联文件');
+  expect(document.body.textContent).toContain('绝对路径');
+  useAuthStore.setState({ user: null });
+});

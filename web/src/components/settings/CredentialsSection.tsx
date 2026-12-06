@@ -2,6 +2,8 @@ import { useCallback, useEffect, useState, type FormEvent } from 'react';
 import { Copy, Eye, EyeOff, Pencil, Plus, Trash2 } from 'lucide-react';
 import { toast } from 'sonner';
 import { api } from '../../api/client';
+import { useAuthStore } from '../../stores/auth';
+import { Badge } from '@/components/ui/badge';
 import { copyToClipboard } from '../../utils/clipboard';
 import { confirmDialog } from '@/stores/confirm';
 import { Button } from '@/components/ui/button';
@@ -27,7 +29,17 @@ import {
 } from './SettingsLayout';
 import { getErrorMessage } from './types';
 
+interface Source {
+  id: string;
+  path: string;
+  format: 'dotenv' | 'json';
+  last_synced_at: string | null;
+  last_error: string | null;
+}
 interface Entry {
+  source_id: string | null;
+  source_key: string | null;
+  source_missing: boolean;
   id: string;
   key: string;
   masked_value: string;
@@ -43,6 +55,7 @@ interface App {
   url: string | null;
   notes: string;
   entries: Entry[];
+  sources: Source[];
   updated_at: string;
 }
 interface Audit {
@@ -56,6 +69,10 @@ interface Audit {
 const root = '/api/credentials';
 
 export function CredentialsSection() {
+  const isAdmin = useAuthStore((state) => state.user?.role === 'admin');
+  const [sourceEditor, setSourceEditor] = useState(false);
+  const [sourcePath, setSourcePath] = useState('');
+  const [sourceFormat, setSourceFormat] = useState<'dotenv' | 'json'>('dotenv');
   const [apps, setApps] = useState<App[]>([]);
   const [selected, setSelected] = useState<string | null>(null);
   const [search, setSearch] = useState('');
@@ -104,6 +121,7 @@ export function CredentialsSection() {
       return true;
     } catch (err) {
       toast.error(getErrorMessage(err, '保存失败'));
+      await load();
       return false;
     } finally {
       setBusy(false);
@@ -279,11 +297,105 @@ export function CredentialsSection() {
             </>
           }
         >
+          <SettingsSection
+            title="关联文件"
+            description="文件变更会自动同步；编辑来自文件的凭据也会回写文件。"
+            actions={
+              isAdmin ? (
+                <Button
+                  variant="outline"
+                  disabled={busy}
+                  onClick={() => {
+                    setSourcePath('');
+                    setSourceEditor(true);
+                  }}
+                >
+                  关联文件
+                </Button>
+              ) : undefined
+            }
+          >
+            <SettingsGroup>
+              {(app.sources ?? []).map((source) => (
+                <SettingsRow
+                  key={source.id}
+                  label={<span className="break-all">{source.path}</span>}
+                  description={
+                    <>
+                      {source.format} ·{' '}
+                      {source.last_synced_at
+                        ? new Date(source.last_synced_at).toLocaleString()
+                        : '尚未同步'}
+                      {source.last_error && (
+                        <span role="alert" className="block text-error">
+                          {source.last_error}
+                        </span>
+                      )}
+                    </>
+                  }
+                  control={
+                    <>
+                      <Button
+                        variant="ghost"
+                        disabled={busy}
+                        onClick={() =>
+                          void mutate(() =>
+                            api.post(
+                              `${root}/apps/${app.id}/sources/${source.id}/sync`,
+                              {},
+                            ),
+                          )
+                        }
+                      >
+                        立即同步
+                      </Button>
+                      {isAdmin && (
+                        <IconButton
+                          label="解除关联"
+                          icon={<Trash2 className="size-4" />}
+                          disabled={busy}
+                          onClick={async () => {
+                            if (
+                              await confirmDialog({
+                                title: '解除文件关联？',
+                                message: '保留当前凭据值，停止与文件同步。',
+                                confirmText: '解除关联',
+                              })
+                            )
+                              await mutate(() =>
+                                api.delete(
+                                  `${root}/apps/${app.id}/sources/${source.id}`,
+                                ),
+                              );
+                          }}
+                        />
+                      )}
+                    </>
+                  }
+                />
+              ))}
+              {!(app.sources ?? []).length && (
+                <p className="p-4 text-body text-muted-foreground">
+                  尚未关联文件。
+                </p>
+              )}
+            </SettingsGroup>
+          </SettingsSection>
           <SettingsGroup>
             {app.entries.map((entry) => (
               <SettingsRow
                 key={entry.id}
-                label={entry.key}
+                label={
+                  <span className="flex flex-wrap items-center gap-2">
+                    {entry.key}
+                    {entry.source_id && (
+                      <Badge variant="outline">来自文件</Badge>
+                    )}
+                    {entry.source_missing && (
+                      <Badge variant="warning">文件中已不存在</Badge>
+                    )}
+                  </span>
+                }
                 description={
                   <>
                     <span>
@@ -395,6 +507,60 @@ export function CredentialsSection() {
           )}
         </SettingsSection>
       )}
+      <Dialog open={sourceEditor} onOpenChange={setSourceEditor}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>关联文件</DialogTitle>
+            <DialogDescription>
+              仅可关联管理员配置的同步根目录内、安全权限的凭据文件。
+            </DialogDescription>
+          </DialogHeader>
+          <form
+            className="space-y-4"
+            onSubmit={async (event) => {
+              event.preventDefault();
+              if (!app) return;
+              if (
+                await mutate(() =>
+                  api.post(`${root}/apps/${app.id}/sources`, {
+                    path: sourcePath,
+                    format: sourceFormat,
+                  }),
+                )
+              )
+                setSourceEditor(false);
+            }}
+          >
+            <SettingsField label="绝对路径" htmlFor="credential-source-path">
+              <Input
+                id="credential-source-path"
+                variant="code"
+                required
+                value={sourcePath}
+                onChange={(event) => setSourcePath(event.target.value)}
+              />
+            </SettingsField>
+            <SettingsField label="格式" htmlFor="credential-source-format">
+              <select
+                id="credential-source-format"
+                className="w-full rounded-md border border-input bg-background p-2 text-body"
+                value={sourceFormat}
+                onChange={(event) =>
+                  setSourceFormat(event.target.value as 'dotenv' | 'json')
+                }
+              >
+                <option value="dotenv">dotenv</option>
+                <option value="json">JSON</option>
+              </select>
+            </SettingsField>
+            <DialogFooter>
+              <Button type="submit" disabled={busy}>
+                关联并同步
+              </Button>
+            </DialogFooter>
+          </form>
+        </DialogContent>
+      </Dialog>
       <Dialog
         open={!!appEditor}
         onOpenChange={(open) => {

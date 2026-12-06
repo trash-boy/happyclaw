@@ -5,22 +5,21 @@ import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 import { DATA_DIR } from '../data-directory.js';
 import { isCredentialEnvName } from '../credential-store.js';
+import {
+  parseSourceFile,
+  readCredentialSource,
+  type SourceFormat,
+} from '../credential-source-file.js';
 
 export function flattenLegacyCredentials(
   input: unknown,
 ): Record<string, string> {
-  if (Array.isArray(input)) return { cookie: JSON.stringify(input) };
-  if (!input || typeof input !== 'object')
-    throw new Error('Expected a JSON object or cookie array');
-  const result: Record<string, string> = Object.create(null);
-  for (const [key, value] of Object.entries(input)) {
-    if (typeof value === 'string' || typeof value === 'number')
-      result[key] = String(value);
-    else if (value && typeof value === 'object')
-      result[key === 'cookies' && Array.isArray(value) ? 'cookie' : key] =
-        JSON.stringify(value);
-  }
-  return result;
+  return Object.fromEntries(
+    parseSourceFile(JSON.stringify(input), 'json').map((item) => [
+      item.key,
+      item.value,
+    ]),
+  );
 }
 /** Dotenv syntax: quoted multiline values, inline comments and double-quote escapes. */
 export function parseDotenv(content: string): Record<string, string> {
@@ -58,6 +57,8 @@ export interface ImportOptions {
   envNames?: boolean;
   expose?: boolean;
   dryRun: boolean;
+  link?: boolean;
+  syncRoots?: string;
   sources: Array<{ file: string; app: string; name?: string }>;
 }
 export function parseImportArgs(args: string[]): ImportOptions {
@@ -74,6 +75,8 @@ export function parseImportArgs(args: string[]): ImportOptions {
       name: { type: 'string', multiple: true },
       'env-names': { type: 'boolean' },
       expose: { type: 'boolean' },
+      link: { type: 'boolean' },
+      'sync-roots': { type: 'string' },
     },
   });
   if (!values.user || !/^[a-zA-Z0-9_]{3,32}$/.test(values.user))
@@ -116,6 +119,8 @@ export function parseImportArgs(args: string[]): ImportOptions {
     dryRun: !!values['dry-run'],
     envNames: !!values['env-names'],
     expose: !!values.expose,
+    link: !!values.link,
+    syncRoots: values['sync-roots'],
     sources,
   };
 }
@@ -124,12 +129,23 @@ export async function importLegacyCredentials(
   print: (line: string) => void = console.log,
 ): Promise<void> {
   const sources = options.sources.map((source) => {
-    if (fs.statSync(source.file).size > 256 * 1024)
+    if (!options.link && fs.statSync(source.file).size > 256 * 1024)
       throw new Error('Import file too large');
-    const entries = parseLegacyCredentials(
-      fs.readFileSync(source.file, 'utf8'),
-      source.file,
-    );
+    const content = options.link
+      ? readCredentialSource(source.file, options.syncRoots, options.dataDir)
+          .content
+      : fs.readFileSync(source.file, 'utf8');
+    const format: SourceFormat = /^[\s\uFEFF]*[\[{]/.test(content)
+      ? 'json'
+      : 'dotenv';
+    const entries = options.link
+      ? Object.fromEntries(
+          parseSourceFile(content, format).map((item) => [
+            item.key,
+            item.value,
+          ]),
+        )
+      : parseLegacyCredentials(content, source.file);
     const pairs = Object.entries(entries);
     if (
       pairs.length > 200 ||
@@ -143,7 +159,13 @@ export async function importLegacyCredentials(
       )
     )
       throw new Error('Invalid credential keys or sizes');
-    return { app: source.app, name: source.name, entries };
+    return {
+      app: source.app,
+      name: source.name,
+      entries,
+      file: source.file,
+      format,
+    };
   });
   if (options.dryRun) {
     for (const source of sources)
@@ -176,10 +198,12 @@ export async function importLegacyCredentials(
       throw new Error('Upgrade the server database before importing');
     const user = database
       .prepare(
-        "SELECT id FROM users WHERE username=? AND status='active' AND role!='guest'",
+        "SELECT id,role FROM users WHERE username=? AND status='active' AND role!='guest'",
       )
-      .get(options.user) as { id: string } | undefined;
+      .get(options.user) as { id: string; role: string } | undefined;
     if (!user) throw new Error('Active non-guest user required');
+    if (options.link && user.role !== 'admin')
+      throw new Error('Admin required for linked sources');
     database.pragma('foreign_keys = ON');
     store.initCredentialStore(database, options.dataDir);
     database
@@ -198,6 +222,23 @@ export async function importLegacyCredentials(
             store.updateCredentialApp(user.id, existing.id, {
               name: source.name,
             });
+          if (options.link) {
+            store.createCredentialSource(
+              user.id,
+              app.id,
+              { path: source.file, format: source.format },
+              options.syncRoots,
+            );
+            for (const key of Object.keys(source.entries))
+              if (options.expose || options.envNames)
+                store.putCredentialEntry(user.id, app.id, key, {
+                  ...(options.expose ? { expose_to_agents: true } : {}),
+                  ...(options.envNames && isCredentialEnvName(key)
+                    ? { env_var_name: key }
+                    : {}),
+                });
+            continue;
+          }
           // Import is an upsert, so keys absent from a legacy file are retained.
           for (const [key, value] of Object.entries(source.entries))
             store.putCredentialEntry(user.id, app.id, key, {
@@ -226,7 +267,11 @@ export async function importLegacyCredentials(
 export async function runImportCli(): Promise<void> {
   try {
     await importLegacyCredentials(parseImportArgs(process.argv.slice(2)));
-  } catch {
+  } catch (error) {
+    // Codes contain no paths or values; never print native filesystem/parser errors.
+    const { CredentialSourceError } =
+      await import('../credential-source-file.js');
+    if (error instanceof CredentialSourceError) console.error(error.code);
     console.error(
       'Credential import failed. Check arguments, JSON/dotenv format, user, and database schema. No values were printed.',
     );

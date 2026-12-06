@@ -1804,6 +1804,62 @@ Runner、IPC 或 Provider 的保留变量；同名环境变量在启动时拒绝
 | `GET /audit?before=:id`                | 可选正整数游标                                     | `{ items, nextCursor }`；倒序最多 100 条，永不含值                                               |
 
 密钥或条目不存在/不属于本人返回 404；输入错误 400，重名 409。内部错误不返回密文或值。
+关联文件（linked sources）：应用列表/详情增加 `sources`，每项包含
+`{ id, app_id, path, format, key_prefix, created_at, last_synced_at, last_error, last_file_hash }`；
+条目增加 `source_id`、`source_key`（原文件字段名）、`source_missing`（布尔）。不返回内部可逆映射。
+仅管理员可新增/解除自己应用的关联，普通 owner 可查看、手动同步和编辑自己的关联条目；跨用户仍为 404。
+删除带关联的应用返回 409 `SOURCE_UNLINK_REQUIRED`，须先由管理员解除关联。
+
+| 方法 / 路径（接前缀）                | 请求                                                | 响应                                                               |
+| ------------------------------------ | --------------------------------------------------- | ------------------------------------------------------------------ |
+| `GET /apps/:appId/sources`           | 无                                                  | `{ sources }`                                                      |
+| `POST /apps/:appId/sources`          | `{ path, format: "dotenv" \| "json", key_prefix? }` | 管理员；201 `{ source }`，立即执行首次同步；相同路径/格式/前缀幂等 |
+| `DELETE /apps/:appId/sources`        | `{ id }`                                            | 管理员；`{ success: true }`，保留当前 vault 值与授权               |
+| `DELETE /apps/:appId/sources/:id`    | 无                                                  | 同上，单项 URL                                                     |
+| `POST /apps/:appId/sources/:id/sync` | 无                                                  | `{ source }`，立即同步；错误也保存到 `last_error`                  |
+
+服务进程必须设置 `HAPPYCLAW_CREDENTIAL_SYNC_ROOTS`（冒号分隔的绝对根目录）；未设置时禁用文件同步。
+文件路径必须绝对、realpath 位于白名单内，禁止符号链接逃逸、安装目录及 `DATA_DIR/config`。
+只接受服务 uid 拥有、非组/全局可写、最大 256 KiB 的普通文件，每次读写重新验证。
+400 错误的 `code` 包括 `SOURCE_DISABLED`、`SOURCE_PATH_ABSOLUTE`、`SOURCE_OUTSIDE_ROOTS`、
+`SOURCE_FORBIDDEN_PATH`、`SOURCE_NOT_FILE`、`SOURCE_TOO_LARGE`、`SOURCE_OWNER`、
+`SOURCE_PERMISSIONS`、`SOURCE_UNREADABLE`、`SOURCE_UNSAFE_FILE`、`SOURCE_PARSE_ERROR`、
+`SOURCE_INVALID_ENTRIES`、`SOURCE_INVALID_VALUE`；错误不包含文件内容。
+同一规范路径只允许一个关联（防止竞争回写），不兼容重复关联返回 409 `SOURCE_ALREADY_LINKED`；
+同一应用内多个来源映射到相同键返回 409 `SOURCE_KEY_COLLISION`。
+
+父目录 `fs.watch` 防抖约 1 秒，每 60 秒扫描补漏；服务启动时也同步。按 SHA-256 判断内容变化，
+修改/新增值加密保存，新键默认不暴露。已消失键保留原密文、标为 `source_missing`，停止 Agent 读取/env 注入；
+重新出现时恢复。解析失败保留旧值，`last_error` 记录安全错误码；成功扫描清除错误。
+每个发生变化的键审计 `source_sync`，仅记录键，不记录值。
+JSON 顶层标量保留类型，对象/数组作为 JSON 字符串，`cookies` 数组映射为 `cookie`；
+顶层 cookie 数组也作为单项 `cookie`。内部保存原字段名/类型，回写恢复原结构。
+
+编辑、批量替换、删除关联条目会回写来源：先重读并比较 `last_file_hash`，不符时文件胜出、
+立即回导，审计每个受影响键的 `source_conflict`，返回 409 `{ code: "SOURCE_CHANGED", error: "SOURCE_CHANGED" }`，
+客户端刷新后重试。JSON 类型不匹配返回 `SOURCE_INVALID_VALUE`。
+回写保留 dotenv 注释、顺序、空行、export 前缀及可用的原引号；JSON 保留字段顺序与缩进。
+临时文件与目标同目录，fsync 后 rename，并保留 mode/owner；更新 hash 避免自身写入重复导入。
+未映射内容保持原样（JSON 仅替换目标字段，保留未编辑内容的原格式）；普通 vault 新键不自动追加到任何来源。
+多来源批量操作先检查所有来源冲突；文件按来源原子替换，不提供跨文件事务。
+
+同步时将所有已暴露值登记到进程内输出脱敏器（新键未授权时不登记），比等到下一次释放更保守：
+工具刷新 token 后，即使下一次 Agent 读取尚未发生，输出也会脱敏。旧已登记值保留至进程退出；
+新 Runner 的 env 注入和 `credentials_get` 始终读取最新成功同步的值。
+
+导入器支持 `--link`，初次导入走同一校验/同步逻辑；`--user` 必须是活跃管理员。
+以前非关联导入的同名键按 key 附着，保持 id、授权和 env 设置，不复制条目。
+服务和导入器需使用同一白名单，例如（以下均为示例路径）：
+
+```bash
+export HAPPYCLAW_CREDENTIAL_SYNC_ROOTS="/example/credential-files:/example/login-state"
+npx tsx scripts/import-legacy-credentials.ts --user admin_username --file /example/credential-files/service.env --app service --link
+```
+
+导入器也可用 `--sync-roots "/example/credential-files:/example/login-state"` 代替本次运行的环境变量，
+但服务进程仍须设置该环境变量。`--expose`、`--env-names` 可选，显式为导入键授权/设置合法 env 名；
+默认保留已有设置，新键不暴露。`--dry-run --link` 只校验文件和展示键，不访问数据库或创建关联。
+
 `credentials_list` MCP 返回授权应用的 `{ app, name, keys }`；
 `credentials_get { app, key }` 仅返回显式授权键。宿主从 IPC 目录解析 owner，并验证现有
 Runner HMAC 能力和当前进程；请求体不能指定用户。读取值的 IPC 还必须携带 inputTurnId，

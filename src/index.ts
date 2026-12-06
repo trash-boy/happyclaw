@@ -1,4 +1,8 @@
 import './load-env.js'; // 必须最先执行：加载 .env 到 process.env，供后续模块（config/web 等）读取
+import {
+  startCredentialSourceWatchers,
+  stopCredentialSourceWatchers,
+} from './credential-store.js';
 import { handleCredentialIpc } from './credential-ipc.js';
 import { ChildProcess, execFile } from 'child_process';
 import crypto from 'crypto';
@@ -18878,6 +18882,7 @@ async function main(): Promise<void> {
     getRootForNewWorkspaces(getWorkspaceRootOccupancy()),
   );
   initDatabase();
+  startCredentialSourceWatchers();
   logger.info('Database initialized');
   installSystemMainModelConfigResolver();
   try {
@@ -19002,6 +19007,7 @@ async function main(): Promise<void> {
       process.exit(1);
     }
     shutdownInProgress = true;
+    stopCredentialSourceWatchers();
     shuttingDown = true;
     // Stop every account-scoped inbound callback immediately while retaining
     // the live clients for card finalization and other shutdown-time outbound

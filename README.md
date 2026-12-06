@@ -109,10 +109,17 @@ node dist/scripts/import-legacy-credentials.js --user <username> --file <credent
 支持 export、单双引号、多行及双引号中的 `\n` / `\r` 转义，不执行 shell 展开。
 `--env-names` 为符合保险库安全 env 名规则的键设置同名 env_var_name（保留名跳过），
 `--expose` 授权 Agent；二者默认关闭。
-先升级数据库到当前版本。顶层字符串/数字成为条目，嵌套对象序列化成 JSON，cookie 数组
+先升级数据库到当前版本。顶层标量（字符串、数字、布尔和 null）成为条目，嵌套对象序列化成 JSON，cookie 数组
 成为单个 cookie 条目。重复执行按用户、应用 slug 和 key 更新，不重复创建，未出现在文件中的
 键保留，新条目默认不暴露，重跑更新值并保留已有 expose/env 标志，显式选项只开启对应标志。
 dry-run 不打开数据库或创建密钥，输出仅应用 slug、键名和数量，从不打印值。
+
+文件由其他工具刷新时，可用 `--link` 建立长期关联（仅活跃管理员账号）：服务进程和导入器设置
+`HAPPYCLAW_CREDENTIAL_SYNC_ROOTS` 为冒号分隔的绝对根目录，或给导入器传 `--sync-roots`。
+文件须在白名单内、安装目录和 `data/config` 之外，由服务 uid 拥有且非组/全局可写，最大 256 KiB。
+外部变更自动同步；编辑/删除关联条目原子回写，冲突时文件胜出并返回 `SOURCE_CHANGED`。
+重跑 `--link` 会将以前导入的同名键附着到来源，不复制条目。详细接口、错误码和操作命令见
+[关联文件 API](docs/API.md#密码管理-rest)。
 API 详情见 [Web API](docs/API.md#原生客户端与密码管理)。
 
 ## 智能体优先工作模型

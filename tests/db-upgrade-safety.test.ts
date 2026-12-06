@@ -236,6 +236,8 @@ describe('schema version head', () => {
     // by auth-factor-store.ts (schema-v93-auth-factors.test.ts).
     // v95: credential vault, append-only audit and hashed native pair codes
     // (schema-v95-credential-vault.test.ts).
-    expect(db.CURRENT_SCHEMA_VERSION).toBe(95);
+    // v96: linked credential sources and reversible per-entry source mappings
+    // (schema-v96-credential-sources.test.ts).
+    expect(db.CURRENT_SCHEMA_VERSION).toBe(96);
   });
 });

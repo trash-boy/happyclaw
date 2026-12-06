@@ -1,4 +1,4 @@
-/** Only plaintext actually released by the vault is registered. Never serialize this set. */
+/** Released values and exposed linked-source refreshes. Never serialize this set. */
 const releasedSecrets = new Set<string>();
 let secretPattern: RegExp | undefined;
 export function registerCredentialSecret(value: string): void {
