@@ -240,6 +240,8 @@ describe('schema version head', () => {
     // (schema-v96-credential-sources.test.ts).
     // v97: login helpers, expiry and persisted credential sync roots
     // (schema-v97-credential-login.test.ts).
-    expect(db.CURRENT_SCHEMA_VERSION).toBe(97);
+    // v98: explicit expiry alert preferences and implicit refresh pairing
+    // (schema-v98-credential-expiry-alert.test.ts).
+    expect(db.CURRENT_SCHEMA_VERSION).toBe(98);
   });
 });

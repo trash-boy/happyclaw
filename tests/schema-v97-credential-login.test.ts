@@ -54,7 +54,9 @@ test('v96 upgrades twice without changing encrypted entries, links, exposure or 
   old.close();
   for (let i = 0; i < 2; i++) {
     db.initDatabase();
-    expect(db.getRouterState('schema_version')).toBe('97');
+    expect(db.getRouterState('schema_version')).toBe(
+      String(db.CURRENT_SCHEMA_VERSION),
+    );
     expect(vault.listCredentialApps('preserved')[0]).toMatchObject({
       login_helper: null,
       entries,

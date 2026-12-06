@@ -1787,27 +1787,40 @@ Bearer 无需 CSRF token，浏览器仍由 SameSite=Strict Cookie、CORS 与 Web
 前缀 `/api/credentials`，仅当前非访客账号；管理员不能读取其他用户。所有响应 no-store。
 应用字段：`name`（1–128）、`slug`（小写字母/数字开头，后续可用 `_`/`-`，最多 64）、
 `icon?`、`url?`（HTTP(S)）、`notes?`。条目字段：`key`（1–128，自定义）、
-`value`（最多 32768 字符）、`expose_to_agents?`（默认 false）、`env_var_name?`（null 清除）。
+`value`（最多 32768 字符）、`expose_to_agents?`（默认 false）、`env_var_name?`（null 清除）、
+`expiry_alert?`（`"auto"` / `"off"`，默认 auto；省略保留已有选择）。
 请求体最大 256 KiB；批量最多 200 个键。环境变量必须为大写标识符，不可覆盖系统、加载器、
 Runner、IPC 或 Provider 的保留变量；同名环境变量在启动时拒绝，避免悄悄覆盖。
 
-| 方法 / 路径（接前缀）                  | 请求                                               | 响应                                                                                             |
-| -------------------------------------- | -------------------------------------------------- | ------------------------------------------------------------------------------------------------ |
-| `GET /`                                | 无                                                 | `{ apps }`；应用含 entries（id、key、masked_value、授权、env 名、更新时间和更新人），无密文/明文 |
-| `POST /apps`                           | 应用字段                                           | 201 `{ app }`                                                                                    |
-| `GET /apps/:appId`                     | 无                                                 | `{ app }`（含脱敏 entries）                                                                      |
-| `PATCH /apps/:appId`                   | 要修改的应用字段                                   | `{ success: true }`                                                                              |
-| `DELETE /apps/:appId`                  | 无                                                 | `{ success: true }`；删除应用和条目，保留审计                                                    |
-| `PUT /apps/:appId`                     | `{ entries: { key: "value", ... } }`               | `{ success: true }`；事务内完整替换，缺席键删除，保留仍存在键的授权/env 设置；空对象清空         |
-| `POST /apps/:appId/entries`            | `{ key, value, expose_to_agents?, env_var_name? }` | 201 `{ success: true }`；相同键更新                                                              |
-| `PATCH /apps/:appId/entries/:id`       | `{ value?, expose_to_agents?, env_var_name? }`     | `{ success: true }`；省略 value 保留原值                                                         |
-| `DELETE /apps/:appId/entries/:id`      | 无                                                 | `{ success: true }`                                                                              |
-| `POST /apps/:appId/entries/:id/reveal` | 空对象                                             | `{ value }`；读取记入审计                                                                        |
-| `GET /audit?before=:id`                | 可选正整数游标                                     | `{ items, nextCursor }`；倒序最多 100 条，永不含值                                               |
+| 方法 / 路径（接前缀）                  | 请求                                                              | 响应                                                                                             |
+| -------------------------------------- | ----------------------------------------------------------------- | ------------------------------------------------------------------------------------------------ |
+| `GET /`                                | 无                                                                | `{ apps }`；应用含 entries（id、key、masked_value、授权、env 名、更新时间和更新人），无密文/明文 |
+| `POST /apps`                           | 应用字段                                                          | 201 `{ app }`                                                                                    |
+| `GET /apps/:appId`                     | 无                                                                | `{ app }`（含脱敏 entries）                                                                      |
+| `PATCH /apps/:appId`                   | 要修改的应用字段                                                  | `{ success: true }`                                                                              |
+| `DELETE /apps/:appId`                  | 无                                                                | `{ success: true }`；删除应用和条目，保留审计                                                    |
+| `PUT /apps/:appId`                     | `{ entries: { key: "value", ... } }`                              | `{ success: true }`；事务内完整替换，缺席键删除，保留仍存在键的授权/env/提醒设置；空对象清空     |
+| `POST /apps/:appId/entries`            | `{ key, value, expose_to_agents?, env_var_name?, expiry_alert? }` | 201 `{ success: true }`；相同键更新                                                              |
+| `PATCH /apps/:appId/entries/:id`       | `{ value?, expose_to_agents?, env_var_name?, expiry_alert? }`     | `{ success: true }`；省略 value 保留原值                                                         |
+| `DELETE /apps/:appId/entries/:id`      | 无                                                                | `{ success: true }`                                                                              |
+| `POST /apps/:appId/entries/:id/reveal` | 空对象                                                            | `{ value }`；读取记入审计                                                                        |
+| `GET /audit?before=:id`                | 可选正整数游标                                                    | `{ items, nextCursor }`；倒序最多 100 条，永不含值                                               |
 
 应用详情/列表含 `login_helper`（未配置为 null）。应用和条目均含 `expires_at`、
 `expiring_soon`（七天以内，含过期）、`expired`；应用按到期优先排序。每次值替换从 helper
 result 的到期时间或 JWT 数字 `exp` 计算，只保存日期，不保存解码 payload。
+条目还返回 `expiry_alert`（未显式设置时为 `"auto"`）和 `expiry_alert_effective`（实际生效的
+`"auto"` / `"off"`）。`off` 时 `expired` / `expiring_soon` 始终为 false，不推送提醒，
+仍返回并显示 `expires_at`；应用的到期标记和优先排序只计入有效提醒开启的条目，应用日期仍取全部条目的最早日期。
+未显式设置的 access token 会自动配对同应用的 refresh token：键名按 `/access[_-]?token/i`
+匹配，把 ACCESS 替换为 REFRESH 后整体忽略大小写比较，其余前后缀和分隔符须相同
+（如 `FOO_ACCESS_TOKEN` ↔ `FOO_REFRESH_TOKEN`、`access_token` ↔ `refresh_token`）。
+配对 refresh 条目的原始日期未进入七天提醒窗口（含无到期日期）时，access 条目的
+effective 为 `off`；refresh 临近到期、过期或删除时恢复 auto。
+显式 PATCH `expiry_alert: "auto"` 会强制保留原有提醒行为，显式 `"off"` 始终关闭；
+值替换、登录刷新、文件同步及批量更新保留此选择。客户端可用
+`expiry_alert === "auto" && expiry_alert_effective === "off"` 显示「自动续期」；
+只编辑其他字段时应省略 `expiry_alert`，以保留未显式设置状态。
 启动及每分钟扫描复用 Web Push 提醒 owner 的已暴露/关联条目到期状态；按条目/到期时间
 持久去重，推送只含通用提示，不含键/值。无订阅不投递；每个到期时间尽力尝试一次。
 

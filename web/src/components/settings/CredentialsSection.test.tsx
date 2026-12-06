@@ -33,6 +33,8 @@ beforeEach(() => {
             expose_to_agents: false,
             env_var_name: null,
             updated_at: '2026-01-01T00:00:00Z',
+            expiry_alert: 'auto',
+            expiry_alert_effective: 'auto',
           },
         ],
       },
@@ -131,4 +133,76 @@ test('linked file status and manual sync are visible; add/remove are admin-only'
   await click('关联文件');
   expect(document.body.textContent).toContain('绝对路径');
   useAuthStore.setState({ user: null });
+});
+
+test('expiry toggle saves off then auto without revealing or replacing the secret', async () => {
+  await act(async () => root.render(<CredentialsSection />));
+  await click('查看');
+  await click('编辑凭据');
+  let toggle = document.querySelector<HTMLButtonElement>(
+    '#credential-expiry-alert',
+  )!;
+  expect(toggle.getAttribute('aria-checked')).toBe('true');
+  expect(document.body.textContent).toContain('过期提醒');
+  await act(async () => toggle.click());
+  async function save() {
+    await act(async () =>
+      document
+        .querySelector('form')!
+        .dispatchEvent(
+          new Event('submit', { bubbles: true, cancelable: true }),
+        ),
+    );
+  }
+  await save();
+  expect(mocks.patch).toHaveBeenLastCalledWith(
+    '/api/credentials/apps/app/entries/entry',
+    { expose_to_agents: false, env_var_name: null, expiry_alert: 'off' },
+  );
+  const apps = (await mocks.get()).apps;
+  apps[0].entries[0].expiry_alert = 'off';
+  apps[0].entries[0].expiry_alert_effective = 'off';
+  await click('编辑凭据');
+  toggle = document.querySelector<HTMLButtonElement>(
+    '#credential-expiry-alert',
+  )!;
+  expect(toggle.getAttribute('aria-checked')).toBe('false');
+  await act(async () => toggle.click());
+  await save();
+  expect(mocks.patch).toHaveBeenLastCalledWith(
+    '/api/credentials/apps/app/entries/entry',
+    { expose_to_agents: false, env_var_name: null, expiry_alert: 'auto' },
+  );
+  expect(mocks.post).not.toHaveBeenCalled();
+});
+
+test('paired effective off shows muted auto renewal and date; unrelated edits preserve implicit preference', async () => {
+  const apps = (await mocks.get()).apps;
+  apps[0].entries[0].expiry_alert_effective = 'off';
+  apps[0].entries[0].expires_at = '2026-12-07T00:00:00Z';
+  await act(async () => root.render(<CredentialsSection />));
+  await click('查看');
+  const hint = [...container.querySelectorAll('span')].find(
+    (span) => span.textContent === '自动续期',
+  )!;
+  expect(hint.className).toContain('text-muted-foreground');
+  expect(container.textContent).toContain(
+    new Date('2026-12-07T00:00:00Z').toLocaleString(),
+  );
+  await click('编辑凭据');
+  expect(
+    document
+      .querySelector('#credential-expiry-alert')
+      ?.getAttribute('aria-checked'),
+  ).toBe('false');
+  expect(document.body.textContent).toContain('配对 refresh token');
+  await act(async () =>
+    document
+      .querySelector('form')!
+      .dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })),
+  );
+  expect(mocks.patch).toHaveBeenLastCalledWith(
+    '/api/credentials/apps/app/entries/entry',
+    { expose_to_agents: false, env_var_name: null },
+  );
 });

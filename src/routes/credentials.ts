@@ -60,6 +60,7 @@ const appSchema = z
 const entrySchema = z
   .object({
     value: credentialValueSchema.optional(),
+    expiry_alert: z.enum(['auto', 'off']).optional(),
     expose_to_agents: z.boolean().optional(),
     env_var_name: z
       .string()

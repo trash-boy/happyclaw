@@ -94,6 +94,8 @@ export function initCredentialStore(
     ['source_key', 'TEXT'],
     ['expires_at', 'TEXT'],
     ['expiry_notice_for', 'TEXT'],
+    // NULL means no explicit preference; auto/off both override pairing.
+    ['expiry_alert', "TEXT CHECK(expiry_alert IN ('auto','off'))"],
     ['source_mapping', 'TEXT'],
     [
       'source_missing',
@@ -146,6 +148,7 @@ export interface CredentialApp {
   updated_at: string;
 }
 interface Entry {
+  expiry_alert: 'auto' | 'off' | null;
   expiry_notice_for: string | null;
   expires_at: string | null;
   source_id: string | null;
@@ -163,6 +166,7 @@ interface Entry {
   updated_by: string;
 }
 export interface EntryInput {
+  expiry_alert?: 'auto' | 'off';
   expires_at?: string | null;
   value?: string;
   expose_to_agents?: boolean;
@@ -201,38 +205,49 @@ function entries(appId: string): Entry[] {
     .all(appId) as Entry[];
 }
 export function listCredentialApps(user: string) {
+  const now = Date.now();
   const apps = db()
     .prepare('SELECT * FROM credential_apps WHERE user_id=? ORDER BY name, id')
     .all(user) as CredentialApp[];
   return apps
-    .map((app) => ({
-      ...app,
-      login_helper: app.login_helper
-        ? (JSON.parse(app.login_helper) as LoginHelper)
-        : null,
-      ...expiryState(
-        entries(app.id)
-          .map((e) => e.expires_at)
-          .filter((d): d is string => !!d)
-          .sort()[0] ?? null,
-      ),
-      sources: listCredentialSources(user, app.id),
-      entries: entries(app.id).map(
+    .map((app) => {
+      const appEntries = entries(app.id);
+      const visibleEntries = appEntries.map(
         ({
           encrypted_value: _value,
           key_id: _key,
           source_mapping: _mapping,
           expiry_notice_for: _notice,
           ...entry
-        }) => ({
-          ...entry,
-          ...expiryState(entry.expires_at),
-          expose_to_agents: !!entry.expose_to_agents,
-          source_missing: !!entry.source_missing,
-          masked_value: '••••••••',
-        }),
-      ),
-    }))
+        }) => {
+          const effective = effectiveExpiryAlert(entry, appEntries, now);
+          return {
+            ...entry,
+            expiry_alert: entry.expiry_alert ?? 'auto',
+            expiry_alert_effective: effective,
+            ...expiryState(entry.expires_at, effective, now),
+            expose_to_agents: !!entry.expose_to_agents,
+            source_missing: !!entry.source_missing,
+            masked_value: '••••••••',
+          };
+        },
+      );
+      return {
+        ...app,
+        login_helper: app.login_helper
+          ? (JSON.parse(app.login_helper) as LoginHelper)
+          : null,
+        expires_at:
+          appEntries
+            .map((e) => e.expires_at)
+            .filter((d): d is string => !!d)
+            .sort()[0] ?? null,
+        expired: visibleEntries.some((entry) => entry.expired),
+        expiring_soon: visibleEntries.some((entry) => entry.expiring_soon),
+        sources: listCredentialSources(user, app.id),
+        entries: visibleEntries,
+      };
+    })
     .sort(
       (a, b) =>
         Number(b.expired || b.expiring_soon) -
@@ -356,6 +371,10 @@ export function putCredentialEntry(
     db()
       .prepare('UPDATE credential_apps SET updated_at=? WHERE id=?')
       .run(now, appId);
+    if (input.expiry_alert !== undefined)
+      db()
+        .prepare('UPDATE credential_entries SET expiry_alert=? WHERE id=?')
+        .run(input.expiry_alert, id);
     if (!syncingSource)
       audit(user, user, appId, key, previous ? 'entry_update' : 'entry_create');
     if (input.value !== undefined)
@@ -1067,13 +1086,37 @@ export function jwtExpiry(value: string): string | null {
     return null;
   }
 }
-function expiryState(expires_at: string | null) {
-  const remaining = expires_at ? Date.parse(expires_at) - Date.now() : Infinity;
+function expiryState(
+  expires_at: string | null,
+  alert: 'auto' | 'off' = 'auto',
+  now = Date.now(),
+) {
+  const remaining = expires_at ? Date.parse(expires_at) - now : Infinity;
   return {
     expires_at,
-    expired: remaining <= 0,
-    expiring_soon: remaining <= 7 * 86400000,
+    expired: alert !== 'off' && remaining <= 0,
+    expiring_soon: alert !== 'off' && remaining <= 7 * 86400000,
   };
+}
+
+/** Pair only within this app, preserving the rest of the key and its separator. */
+function effectiveExpiryAlert(
+  entry: Pick<Entry, 'key' | 'expiry_alert'>,
+  appEntries: Entry[],
+  now = Date.now(),
+): 'auto' | 'off' {
+  if (entry.expiry_alert !== null) return entry.expiry_alert;
+  if (!/access[_-]?token/i.test(entry.key)) return 'auto';
+  const refreshKey = entry.key
+    .replace(/access([_-]?)token/i, 'refresh$1token')
+    .toLowerCase();
+  return appEntries.some(
+    (refresh) =>
+      refresh.key.toLowerCase() === refreshKey &&
+      !expiryState(refresh.expires_at, 'auto', now).expiring_soon,
+  )
+    ? 'off'
+    : 'auto';
 }
 
 export interface CredentialExpiryNotice {
@@ -1101,7 +1144,16 @@ export function scanCredentialExpiryNotices(now = Date.now()): void {
     .all(
       new Date(now + 7 * 86400000).toISOString(),
     ) as CredentialExpiryNotice[];
+  const appEntries = new Map<string, Entry[]>();
   for (const notice of notices) {
+    let siblings = appEntries.get(notice.app_id);
+    if (!siblings) {
+      siblings = entries(notice.app_id);
+      appEntries.set(notice.app_id, siblings);
+    }
+    const entry = siblings.find((entry) => entry.id === notice.entry_id);
+    if (!entry || effectiveExpiryAlert(entry, siblings, now) === 'off')
+      continue;
     const marked = db()
       .prepare(
         'UPDATE credential_entries SET expiry_notice_for=? WHERE id=? AND (expiry_notice_for IS NULL OR expiry_notice_for!=?)',

@@ -43,6 +43,8 @@ interface Source {
   last_error: string | null;
 }
 interface Entry {
+  expiry_alert: 'auto' | 'off';
+  expiry_alert_effective: 'auto' | 'off';
   expires_at: string | null;
   expired: boolean;
   expiring_soon: boolean;
@@ -92,6 +94,9 @@ export function CredentialsSection() {
   const [busy, setBusy] = useState(false);
   const [appEditor, setAppEditor] = useState<Partial<App> | null>(null);
   const [entryEditor, setEntryEditor] = useState<Partial<Entry> | null>(null);
+  const [expiryAlertEdit, setExpiryAlertEdit] = useState<'auto' | 'off' | null>(
+    null,
+  );
   const [value, setValue] = useState('');
   const [replaceValue, setReplaceValue] = useState(false);
   const [revealed, setRevealed] = useState<Record<string, string>>({});
@@ -164,6 +169,7 @@ export function CredentialsSection() {
     const input = {
       expose_to_agents: !!entryEditor.expose_to_agents,
       env_var_name: entryEditor.env_var_name || null,
+      ...(expiryAlertEdit === null ? {} : { expiry_alert: expiryAlertEdit }),
       ...(!entryEditor.id || replaceValue ? { value } : {}),
     };
     const ok = await mutate(() =>
@@ -306,6 +312,7 @@ export function CredentialsSection() {
                 onClick={() => {
                   setValue('');
                   setReplaceValue(true);
+                  setExpiryAlertEdit(null);
                   setEntryEditor({
                     key: '',
                     expose_to_agents: false,
@@ -420,6 +427,12 @@ export function CredentialsSection() {
                       expired={entry.expired}
                       expiring_soon={entry.expiring_soon}
                     />
+                    {entry.expiry_alert === 'auto' &&
+                      entry.expiry_alert_effective === 'off' && (
+                        <span className="text-caption font-normal text-muted-foreground">
+                          自动续期
+                        </span>
+                      )}
                     {entry.source_id && (
                       <Badge variant="outline">来自文件</Badge>
                     )}
@@ -475,6 +488,7 @@ export function CredentialsSection() {
                       onClick={() => {
                         setValue('');
                         setReplaceValue(false);
+                        setExpiryAlertEdit(null);
                         setEntryEditor(entry);
                       }}
                     />
@@ -736,6 +750,31 @@ export function CredentialsSection() {
                   }
                 />
               )}
+              <SettingsRow
+                label="过期提醒"
+                htmlFor="credential-expiry-alert"
+                description={
+                  expiryAlertEdit === null &&
+                  entryEditor.expiry_alert === 'auto' &&
+                  entryEditor.expiry_alert_effective === 'off'
+                    ? '自动续期：同应用的配对 refresh token 尚未临近到期，默认关闭提醒。'
+                    : '关闭后仍显示到期时间，不标记或推送到期状态。'
+                }
+                inline
+                control={
+                  <Switch
+                    id="credential-expiry-alert"
+                    checked={
+                      (expiryAlertEdit ??
+                        entryEditor.expiry_alert_effective ??
+                        'auto') !== 'off'
+                    }
+                    onCheckedChange={(checked) =>
+                      setExpiryAlertEdit(checked ? 'auto' : 'off')
+                    }
+                  />
+                }
+              />
               <SettingsRow
                 label="允许 Agent 使用"
                 inline
