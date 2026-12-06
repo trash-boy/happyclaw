@@ -452,6 +452,8 @@ export const TEAM_LANE_POLICY = {
     'schedule_task',
     'install_skill',
     'uninstall_skill',
+    'credentials_list',
+    'credentials_get',
     // Reading other sessions is for ordinary sessions of the owner only.
     'session_list',
     'session_get',

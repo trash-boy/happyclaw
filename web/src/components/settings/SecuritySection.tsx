@@ -1,3 +1,4 @@
+import { PairDeviceSection } from './PairDeviceSection';
 import { useCallback, useEffect, useState } from 'react';
 import { Loader2, LogOut, Monitor, RefreshCw, Trash2 } from 'lucide-react';
 import { toast } from 'sonner';
@@ -46,6 +47,8 @@ const UA_SYSTEMS: Array<[RegExp, string]> = [
 function describeUserAgent(userAgent: string | null): string {
   const ua = userAgent?.trim();
   if (!ua) return '未知设备';
+  if (ua.startsWith('HappyClaw Native: '))
+    return ua.slice('HappyClaw Native: '.length);
   const browser = UA_BROWSERS.find(([pattern]) => pattern.test(ua))?.[1];
   const system = UA_SYSTEMS.find(([pattern]) => pattern.test(ua))?.[1];
   const parts = [browser, system].filter(Boolean);
@@ -163,6 +166,7 @@ export function SecuritySection() {
 
   return (
     <div className="space-y-8">
+      <PairDeviceSection />
       <SettingsSection
         title="修改密码"
         description="修改后会撤销其他设备的登录状态，当前设备保持登录"

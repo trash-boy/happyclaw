@@ -2,6 +2,8 @@
  * Container Runner for happyclaw
  * Spawns agent execution in Docker container and handles IPC
  */
+import { credentialEnvironmentForSession } from './credential-session-environment.js';
+
 import {
   ChildProcess,
   exec,
@@ -2620,6 +2622,12 @@ function prepareVolumeMounts(
     effectiveContainerOverride,
     resolvedProvider?.customEnv,
   );
+  if (group.created_by) {
+    for (const [name, value] of Object.entries(
+      credentialEnvironmentForSession(group, agentId),
+    ))
+      envLines.push(`${name}=${value}`);
+  }
   applyLaunchEffortEnv(
     envLines,
     resolveAgentSdkEffort(agentProfile?.runtimePolicy),
@@ -4555,6 +4563,12 @@ export async function runHostAgent(
         : containerOverride,
       hostPoolResult?.resolved.customEnv,
     );
+    if (group.created_by) {
+      for (const [name, value] of Object.entries(
+        credentialEnvironmentForSession(group, input.agentId),
+      ))
+        envLines.push(`${name}=${value}`);
+    }
     applyLaunchEffortEnv(
       envLines,
       resolveAgentSdkEffort(input.agentProfile?.runtimePolicy),

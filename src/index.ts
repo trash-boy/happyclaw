@@ -1,4 +1,5 @@
 import './load-env.js'; // 必须最先执行：加载 .env 到 process.env，供后续模块（config/web 等）读取
+import { handleCredentialIpc } from './credential-ipc.js';
 import { ChildProcess, execFile } from 'child_process';
 import crypto from 'crypto';
 import fs from 'fs';
@@ -524,6 +525,11 @@ import {
   type MessageRetrySnapshot,
   type IpcPrePublishAdmission,
 } from './group-queue.js';
+import { getAutomation, getAutomationRun } from './automation-store.js';
+import {
+  ownerCredentialAutomationTurn,
+  credentialSessionAllowed,
+} from './credential-access.js';
 import { createAutomationCore } from './automation-service.js';
 import { setAutomationService } from './routes/automations.js';
 import {
@@ -9858,6 +9864,48 @@ async function processTaskIpc(
       success: false,
       error: LEGACY_TASK_IPC_ERROR,
     });
+    return;
+  }
+  if (data.type === 'credentials_list' || data.type === 'credentials_get') {
+    const actor = sourceGroupEntry?.created_by
+      ? getUserById(sourceGroupEntry.created_by)
+      : undefined;
+    const request = data as Record<string, unknown>;
+    writeTaskResult(
+      tasksDir,
+      data.type,
+      data.requestId,
+      handleCredentialIpc(
+        actor,
+        request,
+        () =>
+          verifyWorkspaceMemoryCapability(
+            { groupFolder: sourceGroup, agentId: ipcAgentId },
+            request,
+            data.mutationSignature,
+            true,
+          ),
+        {
+          sessionAllowed:
+            credentialSessionAllowed(getAgent(ipcAgentId)?.source_kind) &&
+            !resolveTeamRole(ipcAgentId),
+          ownerTurn: (turnId) =>
+            !!ownerTurnOf(sourceGroup, sourceGroupEntry, ipcAgentId, turnId)
+              ?.input,
+          ownerAutomationTurn: (turnId) =>
+            ownerCredentialAutomationTurn({
+              ownerUserId: actor?.id,
+              turns: activeAgentBuilderTurns.deliveredTurnsThrough(
+                agentBuilderTurnScope(sourceGroup, ipcAgentId),
+                turnId,
+              ),
+              loadInput: getAgentBuilderInputMessage,
+              getRun: getAutomationRun,
+              getAutomation,
+            }),
+        },
+      ),
+    );
     return;
   }
   if (isAutomationIpcType(data.type)) {

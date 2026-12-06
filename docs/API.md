@@ -6,7 +6,7 @@
 ## 约定
 
 - API 默认前缀为 `/api`，WebSocket 为 `/ws`。
-- 除明确标记 Public 的接口外，均需要有效的 HappyClaw Cookie Session。
+- 除明确标记 Public 的接口外，均需要有效的 HappyClaw Cookie Session 或签名 Bearer Session。
 - 资源接口还会执行 owner、角色、Permission、Host 执行权限等检查，见
   [ACL 权限矩阵](ACL-MATRIX.md)。
 - 其他用户的资源通常以 `404` 返回，避免泄漏资源是否存在。
@@ -16,6 +16,7 @@
 
 | 前缀                               | 实现                             | 用途                          |
 | ---------------------------------- | -------------------------------- | ----------------------------- |
+| `/api/credentials`                 | `src/routes/credentials.ts`      | 当前用户密码管理              |
 | `/api/auth`                        | `src/routes/auth.ts`             | 初始化、登录、账户、设备      |
 | `/api/groups`                      | `src/routes/groups.ts`           | 工作区兼容模型、消息和环境    |
 | `/api/groups`                      | `src/routes/files.ts`            | 工作区文件                    |
@@ -1751,3 +1752,66 @@ Agent 镜像只由 `main` 分支的 GitHub Actions 构建并发布。该接口�
 - `docker_pull_complete`
 
 精确联合类型和字段以 `src/web.ts`、`src/types.ts` 与 `shared/stream-event.ts` 为准。
+
+## 原生客户端与密码管理
+
+原生客户端用 `X-HappyClaw-Client: ios` 或 `android` 调用
+`POST /api/auth/login`（`{ username, password }`）及 `POST /api/auth/login/2fa`
+（`{ challenge, code }`），完成认证后除现有字段外还得到 `session_token`。
+密码步骤需要二次验证时没有 token。通行密钥登录也使用同一会话签发器。
+`PUT /api/auth/password` 为原生客户端返回替换会话的 `session_token`。
+浏览器不收到 JSON token，原有 Cookie 属性不变。
+
+所有认证 HTTP 路由和 `/ws` 接受 `Authorization: Bearer <session_token>`；它是同一个
+HMAC 签名的数据库 Session，沿用过期、禁用、强制改密、撤销和退出登录规则。显式提供
+Authorization 时不回退 Cookie；原生客户端头本身不授予认证或 CSRF 豁免。
+Bearer 无需 CSRF token，浏览器仍由 SameSite=Strict Cookie、CORS 与 WebSocket Origin
+检查保护。不要把 token 放在 URL、日志或 QR 中。
+
+| 方法 / 路径                                           | 请求                                                             | 响应                                                                                                              |
+| ----------------------------------------------------- | ---------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------- |
+| `POST /api/auth/pair-codes`                           | 已认证；可选 `{ server_url }` 为客户端显示的 HTTP(S) 服务 origin | `{ code, expires_at, pairing_url, qr_code }`；QR 为 PNG data URL，链接为 `happyclaw://pair?server=...&code=...`   |
+| `POST /api/auth/pair-codes/redeem`                    | Public；`{ code, device_name? }`                                 | `{ success: true, user, session_token, setupStatus? }`                                                            |
+| `GET /api/groups/:jid/sessions/:sid/hydrate?limit=50` | 工作区 owner；limit 1–200                                        | `{ messages, hasMore, modelSelection, followUps, contextUsage }`；沿用对应独立读取接口的结构与展示规则            |
+| `GET /api/version`                                    | 已认证非访客，无请求体                                           | `{ version, revision, dirty, builtAt }`；后端构建时捕获的提交及时间，缺少元数据时为 null；区别于前端 `/api/build` |
+
+配对码只有哈希落库，一人同时一个，5 分钟有效、只能兑换一次。创建及兑换使用登录限流器的
+独立桶，受相同阈值和 IP 限制；429 含 Retry-After。兑换拒绝停用、删除、访客及强制改密账号。
+设备名显示在现有 `GET /api/auth/sessions` 列表中，可用现有
+`DELETE /api/auth/sessions/:id` 撤销；改密码也会清除待兑换码。
+
+### 密码管理 REST
+
+前缀 `/api/credentials`，仅当前非访客账号；管理员不能读取其他用户。所有响应 no-store。
+应用字段：`name`（1–128）、`slug`（小写字母/数字开头，后续可用 `_`/`-`，最多 64）、
+`icon?`、`url?`（HTTP(S)）、`notes?`。条目字段：`key`（1–128，自定义）、
+`value`（最多 32768 字符）、`expose_to_agents?`（默认 false）、`env_var_name?`（null 清除）。
+请求体最大 256 KiB；批量最多 200 个键。环境变量必须为大写标识符，不可覆盖系统、加载器、
+Runner、IPC 或 Provider 的保留变量；同名环境变量在启动时拒绝，避免悄悄覆盖。
+
+| 方法 / 路径（接前缀）                  | 请求                                               | 响应                                                                                             |
+| -------------------------------------- | -------------------------------------------------- | ------------------------------------------------------------------------------------------------ |
+| `GET /`                                | 无                                                 | `{ apps }`；应用含 entries（id、key、masked_value、授权、env 名、更新时间和更新人），无密文/明文 |
+| `POST /apps`                           | 应用字段                                           | 201 `{ app }`                                                                                    |
+| `GET /apps/:appId`                     | 无                                                 | `{ app }`（含脱敏 entries）                                                                      |
+| `PATCH /apps/:appId`                   | 要修改的应用字段                                   | `{ success: true }`                                                                              |
+| `DELETE /apps/:appId`                  | 无                                                 | `{ success: true }`；删除应用和条目，保留审计                                                    |
+| `PUT /apps/:appId`                     | `{ entries: { key: "value", ... } }`               | `{ success: true }`；事务内完整替换，缺席键删除，保留仍存在键的授权/env 设置；空对象清空         |
+| `POST /apps/:appId/entries`            | `{ key, value, expose_to_agents?, env_var_name? }` | 201 `{ success: true }`；相同键更新                                                              |
+| `PATCH /apps/:appId/entries/:id`       | `{ value?, expose_to_agents?, env_var_name? }`     | `{ success: true }`；省略 value 保留原值                                                         |
+| `DELETE /apps/:appId/entries/:id`      | 无                                                 | `{ success: true }`                                                                              |
+| `POST /apps/:appId/entries/:id/reveal` | 空对象                                             | `{ value }`；读取记入审计                                                                        |
+| `GET /audit?before=:id`                | 可选正整数游标                                     | `{ items, nextCursor }`；倒序最多 100 条，永不含值                                               |
+
+密钥或条目不存在/不属于本人返回 404；输入错误 400，重名 409。内部错误不返回密文或值。
+`credentials_list` MCP 返回授权应用的 `{ app, name, keys }`；
+`credentials_get { app, key }` 仅返回显式授权键。宿主从 IPC 目录解析 owner，并验证现有
+Runner HMAC 能力和当前进程；请求体不能指定用户。读取值的 IPC 还必须携带 inputTurnId，
+该已接纳回合须由工作区主人亲自发起（与 install_skill 同一身份门槛），或是属于工作区主人的
+运行中自动化的 automation_prompt。团队路由、work_item 和委派 worker 不注册这些工具，IPC 同时拒绝列表与读取。
+每次明文读取和 env 注入均审计。Env 仅在新 Runner 启动时按条目授权注入；上述团队/worker 会话，
+以及工作区存在 audience=everyone 的 IM 群组挂载（含群话题、未知群类型）时跳过整个保险库注入。
+更新/撤销不会删除已经运行进程或模型上下文里的值。
+
+`WEB_HOST` 可选指定监听主机；不设置时保持上游 Node adapter 的默认监听行为，端口仍由
+`WEB_PORT` 决定。

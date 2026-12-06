@@ -11,6 +11,7 @@
  * for the two-line view of turns stored before steps were kept.
  */
 
+import { redactCredentialObject } from './credential-redaction.js';
 import {
   getLastAgentMessageIdForTurn,
   getWorkspaceInteractionMode,
@@ -126,6 +127,7 @@ export class TurnTraceAccumulator {
   }
 
   observe(event: StreamEvent, now: number = Date.now()): void {
+    event = redactCredentialObject(event);
     this.clock.observe(event, now);
     this.thinking.observe(event);
     this.trace = appendTraceEvent(

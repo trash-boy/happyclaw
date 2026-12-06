@@ -46,6 +46,12 @@ type NavItem = SettingsNavItem;
 
 const accountItems: NavItem[] = [
   {
+    key: 'credentials',
+    label: '密码管理 / Credentials',
+    icon: ShieldCheck,
+    keywords: ['凭据', '密码', 'token', 'API key', '保险库'],
+  },
+  {
     key: 'profile',
     label: '个人资料',
     icon: User,

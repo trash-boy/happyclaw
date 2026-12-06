@@ -1,3 +1,4 @@
+import { listQueuedFollowUps } from '../db.js';
 import { Hono, type Context } from 'hono';
 import type { Variables } from '../web-context.js';
 import { authMiddleware } from '../middleware/auth.js';
@@ -2473,6 +2474,45 @@ function resolveSessionModelSelectionScope(
   }
   return { group: workspace.group, agentId: agentIdInput };
 }
+
+// A single round trip using the same scope and presentation as the standalone reads.
+groupRoutes.get('/:jid/sessions/:sid/hydrate', authMiddleware, async (c) => {
+  c.header('Cache-Control', 'private, no-store');
+  const scope = resolveSessionModelSelectionScope(c, c.req.param('sid'), false);
+  if ('error' in scope) return scope.error;
+  const user = c.get('user') as AuthUser;
+  const agent = getAgent(scope.agentId)!;
+  const jid = `${c.req.param('jid')}#agent:${scope.agentId}`;
+  const parsedLimit = Number(c.req.query('limit') ?? 50);
+  const limit = Number.isFinite(parsedLimit)
+    ? Math.min(200, Math.max(1, Math.trunc(parsedLimit)))
+    : 50;
+  const rows = getMessagesPage(jid, undefined, limit + 1);
+  const messages = await presentWebMessages(
+    markMessagesWithTrace(
+      attachSessionWorkflowRuns(rows.slice(0, limit), {
+        groupFolder: scope.group.folder,
+        agentId: scope.agentId,
+      }),
+      resolveTurnTraceExposure(scope.group.folder, { agentKind: agent.kind }),
+    ),
+    user,
+  );
+  return c.json({
+    messages,
+    hasMore: rows.length > limit,
+    modelSelection: buildSessionModelSelectionView(
+      scope.group,
+      scope.agentId,
+      user,
+    ),
+    followUps: listQueuedFollowUps(jid).map(presentAutomationMessage),
+    contextUsage: await readSessionContextUsage(
+      scope.group.folder,
+      scope.agentId,
+    ),
+  });
+});
 
 // GET /api/groups/:jid/model-options - 会话可选的模型（还没有会话时，例如新建会话）
 groupRoutes.get('/:jid/model-options', authMiddleware, (c) => {

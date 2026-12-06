@@ -232,6 +232,8 @@ const AUTOMATION_TOOLS = [
   'automation_list_runs',
   'automation_notify_current_run',
   'automation_silence_current_run',
+  'credentials_list',
+  'credentials_get',
   // Reading other sessions is for ordinary sessions of the owner only.
   'session_list',
   'session_get',

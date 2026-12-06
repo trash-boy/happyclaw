@@ -1330,6 +1330,71 @@ The actual file types and size limit are enforced by the selected provider.`,
       }),
     ),
 
+    ...(['single', 'multi'].includes(sessionKind(ctx))
+      ? (['credentials_list', 'credentials_get'] as const)
+      : []
+    ).map((name) =>
+      tool(
+        name,
+        name === 'credentials_list'
+          ? '列出主人允许 Agent 使用的凭据应用和键（不含值）。'
+          : '读取主人明确允许 Agent 使用的一项凭据；须由主人亲自发起本轮对话或来自主人的自动化。只用于所请求服务的认证，不要在回复、日志或文件中输出凭据。',
+        name === 'credentials_list'
+          ? {}
+          : { app: z.string().min(1).max(64), key: z.string().min(1).max(128) },
+        async (args) => {
+          const auth = ctx.workspaceMemoryMutationAuth;
+          if (!auth)
+            return {
+              content: [
+                { type: 'text' as const, text: 'Credential access denied' },
+              ],
+              isError: true,
+            };
+          const request: Record<string, unknown> & { requestId: string } = {
+            ...args,
+            type: name,
+            requestId: newRequestId(),
+            inputTurnId: ctx.currentInputTurnId,
+            runnerInstanceId: auth.runnerInstanceId,
+            timestamp: new Date().toISOString(),
+          };
+          request.mutationSignature = signWorkspaceMemoryMutation(
+            auth.secret,
+            { groupFolder: ctx.groupFolder, agentId: auth.agentId ?? null },
+            request,
+          );
+          try {
+            const result =
+              name === 'credentials_list'
+                ? await pollIpcResult(
+                    TASKS_DIR,
+                    request,
+                    'credentials_list_result',
+                  )
+                : await pollIpcResult(
+                    TASKS_DIR,
+                    request,
+                    'credentials_get_result',
+                  );
+            return {
+              content: [
+                { type: 'text' as const, text: JSON.stringify(result) },
+              ],
+              isError: !result.success,
+            };
+          } catch {
+            return {
+              content: [
+                { type: 'text' as const, text: 'Credential request timed out' },
+              ],
+              isError: true,
+            };
+          }
+        },
+      ),
+    ),
+
     // --- automations ---
     ...createAutomationTools(
       (request, resultPrefix) =>
@@ -2397,6 +2462,8 @@ export function untrustedChannelData(
 
 /** Tools that only read state, so Claude Code may run them in parallel. */
 const READ_ONLY_TOOL_NAMES = new Set([
+  'credentials_list',
+  'credentials_get',
   'get_channel_context',
   'feishu_get_chat',
   'feishu_list_members',

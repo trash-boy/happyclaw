@@ -1,3 +1,4 @@
+import { getOrCreateSecretKey } from './secret-key-file.js';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -22,36 +23,7 @@ const KEY_FILE = path.join(CONFIG_DIR, 'claude-provider.key');
 const SAFE_REF_RE = /^channel-account:[a-zA-Z0-9_-]+$/;
 
 function getOrCreateKey(): Buffer {
-  fs.mkdirSync(CONFIG_DIR, { recursive: true });
-  fs.chmodSync(CONFIG_DIR, 0o700);
-  const readExistingKey = (): Buffer => {
-    fs.chmodSync(KEY_FILE, 0o600);
-    const key = Buffer.from(fs.readFileSync(KEY_FILE, 'utf8').trim(), 'hex');
-    if (key.length !== 32) throw new Error('Invalid encryption key file');
-    return key;
-  };
-  if (fs.existsSync(KEY_FILE)) return readExistingKey();
-
-  const key = crypto.randomBytes(32);
-  const temporaryKeyFile = `${KEY_FILE}.${process.pid}.${crypto.randomUUID()}.tmp`;
-  try {
-    fs.writeFileSync(temporaryKeyFile, `${key.toString('hex')}\n`, {
-      mode: 0o600,
-      flag: 'wx',
-    });
-    // link(2) is an atomic no-replace publish. Unlike rename, it cannot
-    // overwrite a key another HappyClaw process won the race to create.
-    try {
-      fs.linkSync(temporaryKeyFile, KEY_FILE);
-      fs.chmodSync(KEY_FILE, 0o600);
-      return key;
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
-      return readExistingKey();
-    }
-  } finally {
-    fs.rmSync(temporaryKeyFile, { force: true });
-  }
+  return getOrCreateSecretKey(KEY_FILE);
 }
 
 function refToPath(secretRef: string): string {

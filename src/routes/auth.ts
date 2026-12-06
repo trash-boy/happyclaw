@@ -1,5 +1,11 @@
 // Authentication routes
 
+import { z } from 'zod';
+import QRCode from 'qrcode';
+import {
+  createNativePairCode,
+  redeemNativePairCode,
+} from '../credential-store.js';
 import fs from 'fs';
 import { readFile } from 'fs/promises';
 import path from 'path';
@@ -68,6 +74,7 @@ import {
   verifyPassword,
   hashPassword,
   generateSessionToken,
+  signSessionToken,
   sessionCookieHeaders,
   clearedSessionCookieHeaders,
   sessionExpiresAt,
@@ -102,6 +109,12 @@ import {
   normalizeAvatarImage,
   type NormalizedAvatar,
 } from '../avatar-image.js';
+
+export function isNativeClient(c: Context): boolean {
+  return ['ios', 'android'].includes(
+    c.req.header('X-HappyClaw-Client')?.toLowerCase() ?? '',
+  );
+}
 
 const authRoutes = new Hono<{ Variables: Variables }>();
 authRoutes.onError(onPasswordHashBusy);
@@ -560,12 +573,16 @@ export function issueLoginSession(
     JSON.stringify({
       success: true,
       user: toUserPublic(updatedUser),
+      ...(isNativeClient(c) || details?.method === 'pair'
+        ? { session_token: signSessionToken(token) }
+        : {}),
       setupStatus,
     }),
     {
       status: 200,
       headers: sessionCookieHeaders(c, token, {
         'Content-Type': 'application/json',
+        'Cache-Control': 'private, no-store',
       }),
     },
   );
@@ -777,6 +794,73 @@ authRoutes.post('/register', authJsonBodyLimit, async (c) => {
   );
 });
 
+// Codes are bearer credentials: one per owner, five minutes, only hashes persist.
+authRoutes.post('/pair-codes', authMiddleware, authJsonBodyLimit, async (c) => {
+  const user = c.get('user');
+  const attempt = reserveAttempt(`pair-create:${user.id}`, getClientIp(c));
+  if (!attempt.allowed)
+    return tooManyAttemptsResponse(c, attempt.retryAfterSeconds);
+  const body = z
+    .object({
+      server_url: z
+        .url()
+        .max(2048)
+        .refine((url) => ['http:', 'https:'].includes(new URL(url).protocol))
+        .optional(),
+    })
+    .strict()
+    .safeParse(await c.req.json().catch(() => ({})));
+  if (!body.success) return c.json(INVALID_REQUEST, 400);
+  const pair = createNativePairCode(user.id);
+  const link = `happyclaw://pair?${new URLSearchParams({ server: new URL(body.data.server_url ?? c.req.url).origin, code: pair.code })}`;
+  c.header('Cache-Control', 'private, no-store');
+  return c.json({
+    ...pair,
+    pairing_url: link,
+    qr_code: await QRCode.toDataURL(link),
+  });
+});
+authRoutes.post('/pair-codes/redeem', authJsonBodyLimit, async (c) => {
+  const ip = getClientIp(c);
+  const attempt = reserveAttempt(`pair-redeem:${ip}`, ip);
+  if (!attempt.allowed)
+    return tooManyAttemptsResponse(c, attempt.retryAfterSeconds);
+  const parsed = z
+    .object({
+      code: z.string().min(16).max(128),
+      device_name: z
+        .string()
+        .trim()
+        .min(1)
+        .max(128)
+        .regex(/^[^\x00-\x1f\x7f]+$/)
+        .optional(),
+    })
+    .strict()
+    .safeParse(await c.req.json().catch(() => null));
+  if (!parsed.success) return c.json(INVALID_REQUEST, 400);
+  const owner = redeemNativePairCode(parsed.data.code);
+  const user = owner ? getUserById(owner) : undefined;
+  if (
+    !user ||
+    user.status !== 'active' ||
+    user.role === 'guest' ||
+    user.must_change_password
+  )
+    return c.json({ error: 'Invalid or expired pair code' }, 400);
+  c.header('Cache-Control', 'private, no-store');
+  return issueLoginSession(
+    c,
+    user,
+    user.username,
+    ip,
+    parsed.data.device_name
+      ? `HappyClaw Native: ${parsed.data.device_name}`
+      : (c.req.header('User-Agent') ?? null),
+    { method: 'pair' },
+  );
+});
+
 authRoutes.post('/logout', authMiddleware, (c) => {
   const user = c.get('user') as AuthUser;
   // A browser that moved between HTTP and HTTPS can still send a live session
@@ -973,7 +1057,13 @@ authRoutes.put('/password', authMiddleware, async (c) => {
 
   const updated = getUserById(user.id)!;
   return new Response(
-    JSON.stringify({ success: true, user: toUserPublic(updated) }),
+    JSON.stringify({
+      success: true,
+      user: toUserPublic(updated),
+      ...(isNativeClient(c)
+        ? { session_token: signSessionToken(newToken) }
+        : {}),
+    }),
     {
       status: 200,
       headers: sessionCookieHeaders(c, newToken, {

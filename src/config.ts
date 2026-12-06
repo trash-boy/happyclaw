@@ -6,6 +6,8 @@ import { promisify } from 'node:util';
 import { CronExpressionParser } from 'cron-parser';
 
 import { parseContainerMemoryLimit } from './container-memory-limit.js';
+import { DATA_DIR } from './data-directory.js';
+export { DATA_DIR } from './data-directory.js';
 
 export const ASSISTANT_NAME = process.env.ASSISTANT_NAME || 'HappyClaw';
 export const POLL_INTERVAL = 2000;
@@ -23,7 +25,6 @@ export const MOUNT_ALLOWLIST_PATH = path.resolve(
   'config',
   'mount-allowlist.json',
 );
-export const DATA_DIR = path.resolve(PROJECT_ROOT, 'data');
 export const STORE_DIR = path.join(DATA_DIR, 'db');
 export const GROUPS_DIR = path.join(DATA_DIR, 'groups');
 export const MAIN_GROUP_FOLDER = 'main';

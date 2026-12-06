@@ -1,3 +1,4 @@
+import { readBackendBuildInfo } from '../backend-build-info.js';
 import { execFile, spawn } from 'child_process';
 import path from 'path';
 import readline from 'readline';
@@ -222,6 +223,13 @@ const monitorRoutes = new Hono<{ Variables: Variables }>();
 
 // 与 web.ts 的静态资源根一致（按进程 cwd 解析）。
 const buildInfoReader = createBuildInfoReader(path.resolve('./web/dist'));
+
+// Backend identity is separate from the existing public frontend /api/build.
+const backendBuildInfo = readBackendBuildInfo();
+monitorRoutes.get('/version', authMiddleware, (c) => {
+  c.header('Cache-Control', 'no-store');
+  return c.json(backendBuildInfo);
+});
 
 // GET /api/build - 当前部署的前端构建标识（无认证）
 // 已打开的旧页面据此发现「前端已更新」。每次请求都读 dist/build.json 的最新

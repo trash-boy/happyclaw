@@ -234,8 +234,8 @@ describe('schema version head', () => {
     // an automation's run sessions use (schema-v92-automation-model.test.ts).
     // v93: second login factors, user_totp and user_recovery_codes, created
     // by auth-factor-store.ts (schema-v93-auth-factors.test.ts).
-    // v94: passkeys, webauthn_credentials, created by auth-factor-store.ts
-    // (schema-v94-passkeys.test.ts).
-    expect(db.CURRENT_SCHEMA_VERSION).toBe(94);
+    // v95: credential vault, append-only audit and hashed native pair codes
+    // (schema-v95-credential-vault.test.ts).
+    expect(db.CURRENT_SCHEMA_VERSION).toBe(95);
   });
 });

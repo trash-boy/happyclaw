@@ -1,3 +1,4 @@
+import { CredentialsSection } from '../components/settings/CredentialsSection';
 import { PhoneBarButton } from '../components/layout/PhonePageHeader';
 import {
   lazy,
@@ -66,6 +67,7 @@ const VALID_TABS: SettingsTab[] = [
   'preferences',
   'my-channels',
   'security',
+  'credentials',
   'guests',
   'groups',
   'agent-profiles',
@@ -215,6 +217,7 @@ export function SettingsPage() {
     preferences: '常规',
     'my-channels': '消息渠道',
     security: '安全与设备',
+    credentials: '密码管理 / Credentials',
     guests: '访客',
     groups: '会话管理',
     'agent-profiles': '智能体',
@@ -234,6 +237,7 @@ export function SettingsPage() {
     preferences: '对话行为、界面外观与通知偏好，只保存在当前浏览器。',
     'my-channels': '连接渠道机器人账号，并管理已接入的群聊与会话。',
     security: '修改密码，查看并撤销其他设备上的登录会话。',
+    credentials: '按应用保存认证信息，并控制 Agent 的访问。',
     guests: GUEST_SCOPE_DESCRIPTION,
     appearance:
       '系统品牌影响站点标题、欢迎文案和侧边栏 Logo，不会改变 HappyClaw 或自定义智能体的名称。',
@@ -256,6 +260,7 @@ export function SettingsPage() {
     preferences: '仅当前设备',
     'my-channels': '账户 · 所有设备同步',
     security: '账户',
+    credentials: '账户',
     guests: '账户',
     appearance: '系统 · 全局生效',
     claude: '系统 · 全局生效',
@@ -351,6 +356,7 @@ export function SettingsPage() {
             {activeTab === 'preferences' && <PreferencesSection />}
             {activeTab === 'my-channels' && <UserChannelsSection />}
             {activeTab === 'security' && <SecuritySection />}
+            {activeTab === 'credentials' && <CredentialsSection />}
             {activeTab === 'guests' && <GuestsSection />}
             {activeTab === 'about' && <AboutSection />}
           </>

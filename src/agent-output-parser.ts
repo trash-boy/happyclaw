@@ -2,6 +2,11 @@
  * Shared output parsing and process lifecycle logic for container-runner.
  * Extracted from runContainerAgent() and runHostAgent() to eliminate duplication.
  */
+
+import {
+  redactCredentialObject,
+  redactCredentialSecrets,
+} from './credential-redaction.js';
 import fs from 'fs';
 import path from 'path';
 import type { Readable } from 'stream';
@@ -110,6 +115,12 @@ function tryParseContainerOutput(jsonStr: string): ContainerOutput | null {
   }
   if (typeof v !== 'object' || v === null || Array.isArray(v)) return null;
   const output = v as ContainerOutput;
+  if (typeof output.result === 'string')
+    output.result = redactCredentialSecrets(output.result);
+  if (typeof output.error === 'string')
+    output.error = redactCredentialSecrets(output.error);
+  if (output.streamEvent)
+    output.streamEvent = redactCredentialObject(output.streamEvent);
   const result: unknown = output.result;
   if (result !== undefined && result !== null && typeof result !== 'string') {
     output.result = null;
@@ -676,7 +687,7 @@ function persistRunLog(
   const logFile = path.join(ctx.logsDir, `${ctx.filePrefix}-${timestamp}.log`);
   try {
     fs.mkdirSync(ctx.logsDir, { recursive: true });
-    fs.writeFileSync(logFile, boundRunLog(content));
+    fs.writeFileSync(logFile, boundRunLog(redactCredentialSecrets(content)));
     return logFile;
   } catch (err) {
     logger.warn({ err, logFile }, `Failed to write ${ctx.label} run log`);
@@ -1045,6 +1056,10 @@ function parseLegacyOutput(ctx: CloseHandlerContext): void {
     }
 
     const output: ContainerOutput = JSON.parse(jsonLine);
+    if (typeof output.result === 'string')
+      output.result = redactCredentialSecrets(output.result);
+    if (typeof output.error === 'string')
+      output.error = redactCredentialSecrets(output.error);
 
     logger.info(
       {

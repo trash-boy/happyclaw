@@ -1,3 +1,4 @@
+import { redactCredentialSecrets } from './credential-redaction.js';
 import pino from 'pino';
 
 const REDACTED = '[REDACTED]';
@@ -52,6 +53,7 @@ function readNumber(
  * error serializer below; this is the final guard for inline values.
  */
 export function redactLogMessage(value: string): string {
+  value = redactCredentialSecrets(value);
   const bounded =
     value.length > MAX_LOG_ERROR_MESSAGE_LENGTH
       ? `${value.slice(0, MAX_LOG_ERROR_MESSAGE_LENGTH)}…[truncated]`

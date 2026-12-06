@@ -1,3 +1,4 @@
+import { initCredentialStore } from './credential-store.js';
 import {
   deleteAuthFactorsForUser,
   initAuthFactorStore,
@@ -2630,6 +2631,9 @@ export function initDatabase(
   // v93 -> v94: passkeys (webauthn_credentials). The tables are new and
   // additive, nothing is backfilled.
   initAuthFactorStore(db);
+  // v94 -> v95: per-user credential vault/audit and hashed native pair codes.
+  // New additive tables; no existing secrets or sessions are rewritten.
+  initCredentialStore(db);
 
   // v63 -> v64: early Feishu reply enrichment embedded quoted ancestors in
   // messages.content, leaking prompt scaffolding into Web history and then
@@ -11274,6 +11278,7 @@ export function deleteUserSession(sessionId: string): void {
 
 export function deleteUserSessionsByUserId(userId: string): void {
   prepareCached('DELETE FROM user_sessions WHERE user_id = ?').run(userId);
+  prepareCached('DELETE FROM native_pair_codes WHERE user_id = ?').run(userId);
 }
 
 /**
@@ -13617,6 +13622,7 @@ export function closeDatabase(): void {
   bindOwnerProfileDatabase(null);
   initRuntimeStateStore(null);
   initAuthFactorStore(null);
+  initCredentialStore(null);
   initAutomationStore(null);
   initWorkItemStore(null);
   initWebPushStore(null);

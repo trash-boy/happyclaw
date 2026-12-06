@@ -1,3 +1,6 @@
+import { webListenOptions } from './web-listen-options.js';
+import credentialRoutes from './routes/credentials.js';
+import { resolveRequestSessionToken } from './middleware/auth.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import { Hono } from 'hono';
@@ -40,11 +43,7 @@ import {
 } from './schemas.js';
 
 // Middleware
-import {
-  authMiddleware,
-  getAllCookieValues,
-  tryVerifyAny,
-} from './middleware/auth.js';
+import { authMiddleware } from './middleware/auth.js';
 import { guestGuardMiddleware } from './middleware/guest-guard.js';
 import {
   GUEST_READ_ONLY_ERROR,
@@ -152,12 +151,7 @@ import type {
   RegisteredGroup,
 } from './types.js';
 import type { SessionLiveActivity } from './session-inspect-service.js';
-import {
-  WEB_PORT,
-  SESSION_COOKIE_NAME_SECURE,
-  SESSION_COOKIE_NAME_PLAIN,
-  ASSISTANT_NAME,
-} from './config.js';
+import { WEB_PORT, ASSISTANT_NAME } from './config.js';
 import { isSingleUserHost } from './deployment-mode.js';
 import { workspaceDirOf } from './workspace-dir.js';
 import { expandPluginSlashCommandIfNeeded } from './plugin-expander-core.js';
@@ -363,6 +357,7 @@ let deps: WebDeps | null = null;
 // --- Route Mounting ---
 
 app.route('/api/auth', authRoutes);
+app.route('/api/credentials', credentialRoutes);
 app.route('/api/auth', passkeyRoutes);
 app.route('/api/groups', groupRoutes);
 app.route('/api/groups', fileRoutes); // File routes also under /api/groups
@@ -1420,7 +1415,7 @@ export function evaluateWsSpawnCommandAccess(
   return { dispatched: true };
 }
 
-function setupWebSocket(server: any): WebSocketServer {
+export function setupWebSocket(server: any): WebSocketServer {
   // 8 MiB 上限：覆盖单条消息含 10 张 5MB base64 image 的合法上限（~70MB 是
   // attachments 上限里的极端情形——通过 schema 上的 attachments.max(10) 控制
   // 而不是把 ws frame 单帧打到 100MB），也防止认证用户用单帧 OOM 服务器
@@ -1511,26 +1506,10 @@ function setupWebSocket(server: any): WebSocketServer {
       }
     }
 
-    // Verify session cookie (HMAC signature + DB lookup).
-    // WebSocket upgrade cannot return Set-Cookie, so legacy cookies are
-    // accepted here but upgraded on the next HTTP request instead.
-    const cookieHeader = request.headers.cookie as string | undefined;
-    let allCookieValues = getAllCookieValues(
-      cookieHeader,
-      SESSION_COOKIE_NAME_SECURE,
+    const verifyResult = resolveRequestSessionToken(
+      request.headers.authorization,
+      request.headers.cookie,
     );
-    if (allCookieValues.length === 0) {
-      allCookieValues = getAllCookieValues(
-        cookieHeader,
-        SESSION_COOKIE_NAME_PLAIN,
-      );
-    }
-    if (allCookieValues.length === 0) {
-      socket.write('HTTP/1.1 401 Unauthorized\r\n\r\n');
-      socket.destroy();
-      return;
-    }
-    const verifyResult = tryVerifyAny(allCookieValues);
     if (!verifyResult) {
       socket.write('HTTP/1.1 401 Unauthorized\r\n\r\n');
       socket.destroy();
@@ -3999,7 +3978,7 @@ export function startWebServer(webDeps: WebDeps): void {
   httpServer = serve(
     {
       fetch: app.fetch,
-      port: WEB_PORT,
+      ...webListenOptions(WEB_PORT),
       // Node HTTP server 默认 requestTimeout=300s（5min）会掐断慢速的大文件
       // 上传/下载。放宽到 10min，让大文件在一般网络下也能传完。
       // 取舍：requestTimeout 是服务器全局设置、对所有路由生效，且是"整个请求

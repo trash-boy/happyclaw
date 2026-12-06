@@ -72,19 +72,29 @@ export function getVerifiedSessionTokens(
   return [...tokens];
 }
 
+/** Authorization is explicit: a malformed bearer never falls back to cookies. */
+export function resolveRequestSessionToken(
+  authorization: string | undefined,
+  cookieHeader: string | undefined,
+): { token: string; legacy: boolean } | null {
+  if (authorization !== undefined) {
+    const match = /^Bearer ([^\s]+)$/i.exec(authorization);
+    if (!match) return null;
+    const verified = verifySessionToken(match[1]);
+    return verified && !verified.legacy ? verified : null;
+  }
+  let values = getAllCookieValues(cookieHeader, SESSION_COOKIE_NAME_SECURE);
+  if (values.length === 0)
+    values = getAllCookieValues(cookieHeader, SESSION_COOKIE_NAME_PLAIN);
+  return tryVerifyAny(values);
+}
+
 export const authMiddleware = async (c: any, next: any) => {
   const cookieHeader: string | undefined = c.req.header('cookie');
-  // Try both cookie names, preferring the secure variant
-  let allValues = getAllCookieValues(cookieHeader, SESSION_COOKIE_NAME_SECURE);
-  if (allValues.length === 0) {
-    allValues = getAllCookieValues(cookieHeader, SESSION_COOKIE_NAME_PLAIN);
-  }
-
-  if (allValues.length === 0) {
-    return c.json({ error: 'Unauthorized' }, 401);
-  }
-
-  const result = tryVerifyAny(allValues);
+  const result = resolveRequestSessionToken(
+    c.req.header('authorization'),
+    cookieHeader,
+  );
   if (!result) {
     return c.json({ error: 'Unauthorized' }, 401);
   }

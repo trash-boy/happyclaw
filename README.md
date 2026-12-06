@@ -71,6 +71,50 @@ HappyClaw 不是一个简单的聊天 API Wrapper。智能体运行在真实的 
 | **运维与安全** | RBAC、邀请注册、登录设备、审计日志、运行监控、Docker 镜像管理、备份与安全恢复                                                  |
 | **客户端体验** | 实时流式输出、工具轨迹、富文本输入框（列表、`/` 技能、`@` 文件、长文本折叠、排队）、Markdown/Mermaid/KaTeX、PWA                |
 
+## 密码管理 / Credentials
+
+在「设置 → 密码管理」按应用保存用户名、密码、token、cookie 或自定义认证键，
+支持搜索、显示/复制、编辑、授权 Agent、环境变量与审计。「安全与设备」可创建 5 分钟
+一次性配对二维码供原生客户端登录，并在登录设备列表撤销。原生客户端也可直接登录，
+使用同一会话的签名 Bearer token 访问 HTTP 与 WebSocket。
+
+凭据使用 AES-256-GCM 加密，密钥首次使用时在数据配置目录的
+`data/config/credential-vault.key` 创建（0600）。这保护数据库单独泄漏的情况；密钥也在同一宿主机，
+**不能抵御完整宿主机失陷**。密钥丢失则无法解密；轮换暂不支持。管理员在 API 中没有跨用户读取
+旁路，拥有宿主机权限的人仍可访问。默认不向 Agent 暴露，开启后可通过
+`credentials_list` / `credentials_get` 使用。读取值必须携带 inputTurnId，且由工作区主人亲自发起
+（与安装 Skill 同一身份门槛），或来自属于该主人的自动化的 automation_prompt 回合。
+群成员、访客回合及缺失/失效的回合不能读取值。团队路由、work_item 及委派 worker
+不注册凭据工具，IPC 也拒绝其列表和读取。已暴露且设置 env 名的条目会注入新 Runner；
+团队路由、work_item、委派 worker，以及工作区存在 audience=everyone 的 IM 群组挂载时，
+跳过整个保险库的环境注入（含群话题；未知群类型也保守跳过）。owner_only 群和私聊仍须逐条授权。
+
+模型及其工具能够接触这些值；授权后的值也可能进入 SDK 会话记录及受保护的临时 IPC/env 文件，
+保险库加密不覆盖这些副本。读取审计不含值；已释放的原始值在服务端日志、回合轨迹和
+输出边界脱敏，但不保证识别编码、分片或模型转换后的值，也不阻止 Agent 主动向服务发送认证值。
+撤销暴露不清除现有 Runner 环境或模型上下文，需要结束相关 Runner/会话。
+
+导入旧 JSON 或 dotenv（安装根目录运行；路径由你提供）。仅需 `npm ci`（包含 dev dependencies）
+和 `npm run build`，编译产物可直接运行；使用 WAL 与 5 秒 busy_timeout，可在服务运行时导入：
+
+```bash
+node dist/scripts/import-legacy-credentials.js --user <username> --file <credentials-file> --app <slug> --dry-run
+node dist/scripts/import-legacy-credentials.js --user <username> --file <credentials-file> --app <slug>
+```
+
+可重复提供 `--file <credentials-file> --app <slug> --name "Display Name"`。
+数据目录与服务端共用同一解析，默认安装根目录下的 `data`（服务端目前不读取 DATA_DIR 环境变量）；
+`--data-dir <data-dir>` 仅用于明确指定其他实例的数据目录。DB 和密钥均位于该目录，使用与服务端相同的密钥创建 helper。
+可用 `--file <file.env> --app <slug>`，也会按文件内容自动识别 dotenv：忽略注释/空行，
+支持 export、单双引号、多行及双引号中的 `\n` / `\r` 转义，不执行 shell 展开。
+`--env-names` 为符合保险库安全 env 名规则的键设置同名 env_var_name（保留名跳过），
+`--expose` 授权 Agent；二者默认关闭。
+先升级数据库到当前版本。顶层字符串/数字成为条目，嵌套对象序列化成 JSON，cookie 数组
+成为单个 cookie 条目。重复执行按用户、应用 slug 和 key 更新，不重复创建，未出现在文件中的
+键保留，新条目默认不暴露，重跑更新值并保留已有 expose/env 标志，显式选项只开启对应标志。
+dry-run 不打开数据库或创建密钥，输出仅应用 slug、键名和数量，从不打印值。
+API 详情见 [Web API](docs/API.md#原生客户端与密码管理)。
+
 ## 智能体优先工作模型
 
 HappyClaw 使用统一的 `智能体 → Workspace → Runtime Session` 层级：

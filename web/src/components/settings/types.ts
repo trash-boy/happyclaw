@@ -237,6 +237,7 @@ export type SettingsTab =
   | 'preferences'
   | 'my-channels'
   | 'security'
+  | 'credentials'
   | 'guests'
   | 'groups'
   | 'agent-profiles'

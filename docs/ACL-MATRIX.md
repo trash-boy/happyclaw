@@ -53,7 +53,7 @@
 | `/api/health`                        | GET  | 不返回敏感运行详情     |
 | `/api/build`                         | GET  | 只返回前端构建标识     |
 
-`/ws` 不是 Public。Upgrade 时必须同时通过 Cookie Session 与 Origin 校验。
+`/ws` 不是 Public。Upgrade 时必须通过 Cookie 或 Bearer Session 认证，并保留 Origin 校验。
 
 内嵌 ChatGPT/Codex 网关 `/gateway/chatgpt/v1/messages`（含 `/count_tokens`）不使用
 Cookie Session，也不是 Public：只接受当前存活 Runner 或宿主机一次性查询的临时网关
@@ -578,3 +578,21 @@ Agent MCP 调用没有 Cookie，但必须携带由主进程创建的运行上下
 - `tests/channel-account-*.test.ts`
 - `tests/mcp-runtime-secret-boundary.test.ts`
 - `tests/host-execution-policy.test.ts`
+
+## 原生配对与凭据保险库
+
+| 操作                                       | 权限边界                                                                                                                                                                     |
+| ------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 创建原生设备配对码                         | 已认证且不需要强制改密的非访客；仅给本人签发                                                                                                                                 |
+| 兑换配对码                                 | Public，持有未过期的一次性随机码；兑换时重新核对账号状态，使用独立登录限流桶                                                                                                 |
+| 查看/撤销配对会话                          | 现有本人 `/api/auth/sessions`，管理员无跨用户读取值旁路                                                                                                                      |
+| `/api/credentials` 全部读写、reveal、audit | 仅条目 owner，admin 也不能跨用户；guest 默认拒绝（含 GET）                                                                                                                   |
+| `credentials_list` / `credentials_get` MCP | 宿主推导 owner、活跃非访客、Runner HMAC；get 必须有 inputTurnId 且为主人亲自发起或主人的运行中自动化；团队路由/work_item/委派 worker 拒绝 list/get；仅暴露键可读，读取有审计 |
+| 凭据 env 注入                              | owner 的暴露条目且设置合法 env 名；团队路由/work_item/委派 worker 或工作区有 everyone IM 群挂载时跳过；新 Runner 启动时读取并审计                                            |
+| 会话 hydrate                               | 工作区 owner、Session 属于该工作区，沿用模型选择与 Host 执行权限；guest 不开放                                                                                               |
+| 后端 `/api/version`                        | 已认证非访客，仅构建版本信息                                                                                                                                                 |
+
+Bearer 与 Cookie 指向同一数据库 Session，退出、过期、撤销、禁用和强制改密检查共用；
+显式的无效 Authorization 不会回退到 Cookie。`X-HappyClaw-Client` 仅控制认证响应形状，
+不能让 Cookie 请求绕过浏览器保护。WebSocket 仍检查 Origin；不接受 URL token。
+保险库审计只追加，删除应用也保留 who/when/action/key，不保存值。

@@ -5,7 +5,7 @@
   "type": "module",
   "main": "dist/index.js",
   "scripts": {
-    "build": "tsc",
+    "build": "node scripts/write-backend-build-info.mjs && tsc",
     "start": "node dist/index.js",
     "dev": "tsx src/index.ts",
     "self-test": "npm run build:all && npm run self-test:agent-runner && npm test -- --run",

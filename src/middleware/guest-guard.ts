@@ -21,7 +21,11 @@ import {
 import { GUEST_READ_ONLY_ERROR } from '../guest-access.js';
 import { getGuestAccountState } from '../guest-accounts.js';
 import { getCachedSessionWithUser } from '../web-context.js';
-import { getAllCookieValues, tryVerifyAny } from './auth.js';
+import {
+  getAllCookieValues,
+  tryVerifyAny,
+  resolveRequestSessionToken,
+} from './auth.js';
 
 type Method = 'GET' | 'POST' | 'PUT' | 'DELETE';
 
@@ -205,7 +209,17 @@ function resolveCookieSession(cookieHeader: string | undefined) {
 }
 
 export const guestGuardMiddleware = async (c: Context, next: Next) => {
-  const session = resolveCookieSession(c.req.header('cookie'));
+  const authorization = c.req.header('authorization');
+  const bearer =
+    authorization === undefined
+      ? null
+      : resolveRequestSessionToken(authorization, undefined);
+  const session =
+    authorization === undefined
+      ? resolveCookieSession(c.req.header('cookie'))
+      : bearer
+        ? getCachedSessionWithUser(bearer.token)
+        : null;
   if (!session || session.role !== 'guest') return next();
   const denial = guestRequestDenial(session.user_id, c.req.method, c.req.path);
   if (denial) return c.json({ error: denial }, 403);
