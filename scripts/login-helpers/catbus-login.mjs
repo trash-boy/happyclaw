@@ -9,15 +9,26 @@ import { parseArgs } from 'node:util';
 
 const send = (event) => process.stdout.write(JSON.stringify(event) + '\n');
 const { values: args } = parseArgs({
-  options: { platform: { type: 'string' }, catbus: { type: 'string' } },
+  options: {
+    platform: { type: 'string' },
+    catbus: { type: 'string' },
+    'catbus-home': { type: 'string' },
+    account: { type: 'string' },
+    'no-install': { type: 'boolean', default: false },
+  },
 });
 if (
   !/^[a-z][a-z0-9_-]{0,31}$/.test(args.platform ?? '') ||
-  !path.isAbsolute(args.catbus ?? '')
+  !path.isAbsolute(args.catbus ?? '') ||
+  (args.account !== undefined &&
+    (!/^[a-z0-9][a-z0-9_-]{0,31}$/.test(args.account) ||
+      args.account === 'guest')) ||
+  args['catbus-home'] === ''
 ) {
   send({
     type: 'error',
-    message: 'Use --platform <platform> --catbus <absolute executable>',
+    message:
+      'Use --platform <platform> --catbus <absolute executable> [--catbus-home <dir>] [--account <name>] [--no-install]',
   });
   process.exit(1);
 }
@@ -43,6 +54,9 @@ async function ask(id, label, kind) {
 let child;
 let privateDir;
 let resultEvent;
+// The server's helper environment allows HOME but strips CATBUS_HOME. An admin can
+// configure --catbus-home in helper args; direct invocations can also inherit it.
+const realHome = args['catbus-home'] ?? process.env.CATBUS_HOME;
 for (const signal of ['SIGTERM', 'SIGINT'])
   process.on(signal, async () => {
     child?.kill('SIGKILL');
@@ -50,7 +64,7 @@ for (const signal of ['SIGTERM', 'SIGINT'])
     process.exit(1);
   });
 // SIGKILL of the HappyClaw process group also kills catbus (no detached child).
-async function run(commandArgs, stdin, qrFile) {
+async function run(commandArgs, stdin, qrFile, home = privateDir) {
   return await new Promise((resolve, reject) => {
     child = spawn(
       args.catbus,
@@ -59,7 +73,7 @@ async function run(commandArgs, stdin, qrFile) {
         shell: false,
         env: {
           ...process.env,
-          ...(privateDir ? { CATBUS_HOME: privateDir } : {}),
+          ...(home ? { CATBUS_HOME: home } : {}),
         },
         stdio: ['pipe', 'pipe', 'pipe'],
       },
@@ -116,6 +130,38 @@ async function run(commandArgs, stdin, qrFile) {
     child.stdin.end(stdin ?? '');
   });
 }
+function verifyStatus(status) {
+  if (
+    status.data?.authenticated === false ||
+    status.data?.logged_in === false ||
+    !(status.data?.authenticated === true || status.data?.logged_in === true)
+  )
+    throw new Error('Account is not authenticated');
+}
+function expiry(value) {
+  if (typeof value !== 'string' || !Number.isFinite(Date.parse(value)))
+    return undefined;
+  return new Date(value).toISOString();
+}
+// Match catbus 0.3.0 platforms/{xhs,xianyu}/web/commands.js authStatus.
+// Xianyu uses the first available expiry in this order, not the earliest cookie.
+const sessionCookies = new Map([
+  ['xhs', ['web_session']],
+  ['xianyu', ['cookie2', 'sgcookie', 'unb']],
+]);
+function cookieExpiry(cookies) {
+  for (const name of sessionCookies.get(args.platform) ?? []) {
+    const seconds = cookies.find((c) => c.name === name)?.expires;
+    if (
+      typeof seconds !== 'number' ||
+      !Number.isFinite(seconds) ||
+      seconds <= 0
+    )
+      continue;
+    const date = new Date(seconds * 1000);
+    if (Number.isFinite(date.getTime())) return date.toISOString();
+  }
+}
 try {
   const start = await next();
   if (start.type !== 'start') throw new Error('Expected start');
@@ -142,8 +188,7 @@ try {
       path.join(privateDir, 'cache', args.platform, 'qrcode.png'),
     );
   const status = await run(['auth', 'status', '-a', account]);
-  if (status.data?.authenticated === false || status.data?.logged_in === false)
-    throw new Error('Account is not authenticated');
+  verifyStatus(status);
   const file = path.join(
     privateDir,
     'auth',
@@ -168,20 +213,45 @@ try {
   };
   if (credential.user?.id) values.user_id = String(credential.user.id);
   if (credential.user?.name) values.nickname = String(credential.user.name);
-  const dates = cookies
-    .map((c) => c.expires)
-    .filter((n) => typeof n === 'number' && Number.isFinite(n) && n > 0);
+  let installedStatus;
+  if (!args['no-install']) {
+    // null explicitly selects the inherited/default store instead of privateDir.
+    const home = realHome || null;
+    const installed = await run(
+      [
+        'auth',
+        'login',
+        '--method',
+        'cookie',
+        '--cookie',
+        '-',
+        ...(args.account ? ['-a', args.account] : []),
+      ],
+      values.cookie,
+      undefined,
+      home,
+    );
+    const target = installed.data?.account;
+    if (
+      typeof target !== 'string' ||
+      !/^[a-z0-9][a-z0-9_-]{0,31}$/.test(target) ||
+      target === 'guest' ||
+      (args.account && target !== args.account)
+    )
+      throw new Error('Unexpected installed account');
+    // finishLogin only selects the account when no current account exists.
+    await run(['auth', 'use', target], undefined, undefined, home);
+    installedStatus = await run(['auth', 'status'], undefined, undefined, home);
+    verifyStatus(installedStatus);
+  }
   const expires_at =
-    status.data?.expires_at ??
-    (dates.length
-      ? new Date(Math.min(...dates) * 1000).toISOString()
-      : undefined);
+    expiry(installedStatus?.data?.expires_at) ??
+    expiry(status.data?.expires_at) ??
+    cookieExpiry(cookies);
   resultEvent = {
     type: 'result',
     values,
-    ...(expires_at && Number.isFinite(Date.parse(expires_at))
-      ? { expires_at: new Date(expires_at).toISOString() }
-      : {}),
+    ...(expires_at ? { expires_at } : {}),
   };
 } catch (error) {
   send({

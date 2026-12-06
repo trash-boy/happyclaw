@@ -109,7 +109,8 @@ long polling with an extended request timeout and clears submitted secret inputs
 ## Reference catbus adapter
 
 `scripts/login-helpers/catbus-login.mjs` wraps the published **catbus-cli 0.3.0** executable.
-Its only command arguments are `--platform <platform>` and `--catbus <absolute executable>`.
+Required arguments are `--platform <platform>` and `--catbus <absolute executable>`.
+Optional arguments are `--catbus-home <dir>`, `--account <name>`, and `--no-install`.
 The adapter supports the platform's available `qrcode`, `sms`, and `cookie` methods:
 
 - QR: `catbus <platform> auth login --method qrcode -a happyclaw --format json` runs
@@ -132,18 +133,46 @@ Credentials contain `scopes.main.cookies` (name/value/domain/path/expiry), token
 `user` (id/name). `auth status` returns login state/user/method/expiry and **does not export
 cookies**; `auth list` is metadata too. There is no auth export command in 0.3.0.
 The adapter checks `auth status`, then reads the resulting store to emit `cookie`,
-`user_id`, and `nickname`, preferring status expiry then the earliest cookie expiry.
+`user_id`, and `nickname`. It prefers a valid installed-store status expiry, then the
+isolated status expiry. If neither is available, it uses the platform session cookie
+expiry following catbus's own status logic; other cookies do not determine expiry:
 
-For isolation it runs catbus with a private temporary `CATBUS_HOME` and the fixed account
-alias `happyclaw`, rather than selecting a service user's existing accounts. No existing
-catbus accounts are changed. It removes the private store before emitting a result and
+| Platform | Session cookie expiry fallback                                     |
+| -------- | ------------------------------------------------------------------ |
+| xhs      | `web_session`                                                      |
+| xianyu   | First available positive expiry: `cookie2`, `sgcookie`, then `unb` |
+
+No known session cookie expiry means `expires_at` is omitted. In particular, short-lived
+tracking cookies and xianyu's refreshable `_m_h5_tk` do not trigger expiry reminders.
+
+For isolation the interactive login runs with a private temporary `CATBUS_HOME` and the
+fixed account alias `happyclaw`. After success, the adapter installs the obtained cookie
+header via `catbus <platform> auth login --method cookie --cookie -` on stdin in the real
+store. Without `--account`, catbus selects the current account, falling back to `default`.
+With `--account <name>`, it installs under that alias. The adapter then calls
+`auth use <alias>` to activate the installed account (catbus login alone only selects it
+when no current account exists), and verifies `auth status` without an account override
+in the real store before reporting success. A failed install, activation, or verification
+returns an error. Catbus's protection against replacing an alias belonging to a different
+user remains in effect; use a different `--account` when needed.
+
+The real store uses `--catbus-home` when configured, otherwise inherited `CATBUS_HOME`,
+otherwise `~/.catbus` resolved from the server user's `HOME`. HappyClaw's helper spawn
+environment strips `CATBUS_HOME`, so administrators should add e.g.
+`"--catbus-home", "/example/catbus-data"` to the helper's configured `args` for a custom
+store, and ensure agents/skills use the same store. `--no-install` retains isolated-only
+behavior and leaves the real store untouched.
+
+The adapter removes the private store before emitting a result and
 also cleans up on SIGTERM/SIGINT; a forced kill or host crash can leave temporary files,
-which the host's temporary-directory cleanup policy should handle. Only the encrypted
-vault result is retained by HappyClaw. Platform network login was not exercised; protocol
+which the host's temporary-directory cleanup policy should handle. HappyClaw retains the
+encrypted vault result; the installed credentials also remain in catbus's real store
+unless `--no-install` is used. Platform network login was not exercised; protocol
 translation is tested with a fake executable in `tests/catbus-login-helper.test.ts`.
 
 Published implementation inspected: [catbus-cli 0.3.0 package](https://registry.npmjs.org/catbus-cli/-/catbus-cli-0.3.0.tgz),
-particularly `dist/core/login.js`, `auth-store.js`, `paths.js`, and `cli/output.js`.
+particularly `dist/core/login.js`, `auth-store.js`, `auth-handlers.js`, `paths.js`,
+`cli/dispatch.js`, and `platforms/{xhs,xianyu}/web/commands.js`.
 
 ## Expiry
 
