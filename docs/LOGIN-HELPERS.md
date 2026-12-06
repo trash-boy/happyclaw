@@ -111,9 +111,10 @@ long polling with an extended request timeout and clears submitted secret inputs
 `scripts/login-helpers/catbus-login.mjs` wraps the published **catbus-cli 0.3.0** executable.
 Required arguments are `--platform <platform>` and `--catbus <absolute executable>`.
 Optional arguments are `--catbus-home <dir>`, `--account <name>`, and `--no-install`.
+Catbus defaults to JSON output (`-o/--output json|jsonl`); `--format` is not supported.
 The adapter supports the platform's available `qrcode`, `sms`, and `cookie` methods:
 
-- QR: `catbus <platform> auth login --method qrcode -a happyclaw --format json` runs
+- QR: `catbus <platform> auth login --method qrcode -a happyclaw` runs
   without a TTY and polls until confirmation. Catbus prints terminal QR art to **stderr**
   and saves its PNG in `cache/<platform>/qrcode.png`. The adapter watches the PNG for
   changes and emits images; terminal art/logs are drained, never forwarded.
@@ -129,8 +130,9 @@ The adapter supports the platform's available `qrcode`, `sms`, and `cookie` meth
 
 Catbus's normal store is `CATBUS_HOME` or `~/.catbus`, with credentials at
 `auth/<platform>/<endpoint>/<account>.json`; `_current` selects the active account.
-Credentials contain `scopes.main.cookies` (name/value/domain/path/expiry), tokens, and
-`user` (id/name). `auth status` returns login state/user/method/expiry and **does not export
+Credentials contain `scopes.main.cookies` (`name`, `value`, `domain`, `path`, and
+`expires`, in Unix seconds or null), tokens, and `user` (id/name). `auth status` returns
+`logged_in`, `user`, `method`, and `expires_at` (ISO timestamp or null) and **does not export
 cookies**; `auth list` is metadata too. There is no auth export command in 0.3.0.
 The adapter checks `auth status`, then reads the resulting store to emit `cookie`,
 `user_id`, and `nickname`. It prefers a valid installed-store status expiry, then the
@@ -167,8 +169,18 @@ The adapter removes the private store before emitting a result and
 also cleans up on SIGTERM/SIGINT; a forced kill or host crash can leave temporary files,
 which the host's temporary-directory cleanup policy should handle. HappyClaw retains the
 encrypted vault result; the installed credentials also remain in catbus's real store
-unless `--no-install` is used. Platform network login was not exercised; protocol
-translation is tested with a fake executable in `tests/catbus-login-helper.test.ts`.
+unless `--no-install` is used. Platform network login was not exercised. Protocol
+translation is tested in `tests/catbus-login-helper.test.ts` with a strict fake whose
+accepted options come from captured catbus-cli 0.3.0 help. The opt-in integration suite
+checks those options against live help, sends all helper command shapes through the
+helper's own argument builder and real parser with `--help`, and exercises `auth status`
+and account activation in a temporary `CATBUS_HOME` without platform login:
+
+```sh
+CATBUS_BIN=/absolute/path/to/catbus npm test -- --run tests/catbus-login-helper.integration.test.ts
+```
+
+Without `CATBUS_BIN`, these integration tests are skipped.
 
 Published implementation inspected: [catbus-cli 0.3.0 package](https://registry.npmjs.org/catbus-cli/-/catbus-cli-0.3.0.tgz),
 particularly `dist/core/login.js`, `auth-store.js`, `auth-handlers.js`, `paths.js`,

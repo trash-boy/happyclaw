@@ -1,7 +1,8 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
+import { commandOptions } from './helpers/catbus-cli-contract.js';
 import { afterEach, beforeEach, expect, test } from 'vitest';
 
 type Cookie = { name: string; value: string; expires?: number };
@@ -17,8 +18,20 @@ beforeEach(() => {
   fs.writeFileSync(
     fake,
     String.raw`#!${process.execPath}
-import fs from 'node:fs';import os from 'node:os';import path from 'node:path';
+import fs from 'node:fs';import os from 'node:os';import path from 'node:path';import {parseArgs} from 'node:util';
 const a=process.argv.slice(2),platform=a[0],home=process.env.CATBUS_HOME||path.join(os.homedir(),'.catbus');
+// The synthetic 'other' platform is used only by expiry tests; use xhs's contract.
+const schemas=${JSON.stringify(Object.fromEntries(['xhs', 'xianyu'].map((platform) => [platform, Object.fromEntries(['login', 'status', 'use'].map((action) => [action, commandOptions(platform, action)]))])))};
+try {
+  parseArgs({args:a,options:(schemas[platform]||schemas.xhs)[a[2]],strict:true,allowPositionals:true});
+} catch(error) {
+  const quoted=/'([^']+)'/.exec(error.message)?.[1]||'';
+  const flag=/--[\w-]+/.exec(quoted)?.[0]||/-\w/.exec(quoted)?.[0]||quoted;
+  const unknown=error.code==='ERR_PARSE_ARGS_UNKNOWN_OPTION';
+  const noValue=/does not take an argument/.test(error.message);
+  console.log(JSON.stringify({ok:false,platform:null,endpoint:null,resource:null,action:null,account:null,data:null,page:null,error:{code:'USAGE',message:unknown?'未知选项 '+flag:noValue?'选项 '+flag+' 不接受值':'选项 '+flag+' 缺少值',hint:unknown?'以 - 开头的参数请放在 -- 之后，例如：-- "'+flag+'"':noValue?null:'值以 - 开头时写成 '+flag+'=<值>',detail:null}}));
+  process.exit(2);
+}
 const config=JSON.parse(fs.readFileSync(path.join(os.homedir(),'fixture.json'),'utf8'));
 const isolated=path.basename(home).startsWith('happyclaw-catbus-');
 const opt=(k)=>a.includes(k)?a[a.indexOf(k)+1]:undefined;
@@ -63,6 +76,7 @@ async function run(
   method: string,
   options: {
     args?: string[];
+    helperScript?: string;
     platform?: string;
     catbusHome?: string;
     cookies?: Cookie[];
@@ -78,7 +92,7 @@ async function run(
   const child = spawn(
     process.execPath,
     [
-      'scripts/login-helpers/catbus-login.mjs',
+      options.helperScript ?? 'scripts/login-helpers/catbus-login.mjs',
       '--platform',
       options.platform ?? 'xhs',
       '--catbus',
@@ -172,19 +186,9 @@ test.each(['qrcode', 'sms', 'cookie'])(
     });
     const installed = calls.filter((c) => c.home === path.join(tmp, '.catbus'));
     expect(installed.map((c) => c.args)).toEqual([
-      [
-        'xhs',
-        'auth',
-        'login',
-        '--method',
-        'cookie',
-        '--cookie',
-        '-',
-        '--format',
-        'json',
-      ],
-      ['xhs', 'auth', 'use', 'default', '--format', 'json'],
-      ['xhs', 'auth', 'status', '--format', 'json'],
+      ['xhs', 'auth', 'login', '--method', 'cookie', '--cookie', '-'],
+      ['xhs', 'auth', 'use', 'default'],
+      ['xhs', 'auth', 'status'],
     ]);
     expect(installed[0].stdin).toBe(cookieHeader);
     expect(JSON.stringify(calls.map((c) => c.args))).not.toContain(
@@ -422,4 +426,54 @@ test('unsupported method yields protocol error without launching catbus', async 
   expect(r.exit).toBe(1);
   expect(r.calls).toHaveLength(0);
   expect(r.events.at(-1)).toMatchObject({ type: 'error' });
+});
+
+// Guard the guard: the old helper's flag must fail before any fake login/store
+// work, for every subcommand, with catbus 0.3.0's USAGE envelope and exit code.
+test.each(['login', 'status', 'use'])(
+  'strict fake rejects unknown options for auth %s',
+  (action) => {
+    for (const flag of ['--format', '--not-a-catbus-option', '-Z']) {
+      const result = spawnSync(fake, ['xhs', 'auth', action, flag, 'json'], {
+        env: {
+          ...process.env,
+          HOME: tmp,
+          CATBUS_HOME: path.join(tmp, 'store'),
+        },
+        encoding: 'utf8',
+        timeout: 5000,
+      });
+      expect(result.error).toBeUndefined();
+      expect(result.status).toBe(2);
+      expect(result.stderr).toBe('');
+      expect(JSON.parse(result.stdout)).toEqual({
+        ok: false,
+        platform: null,
+        endpoint: null,
+        resource: null,
+        action: null,
+        account: null,
+        data: null,
+        page: null,
+        error: {
+          code: 'USAGE',
+          message: `未知选项 ${flag}`,
+          hint: `以 - 开头的参数请放在 -- 之后，例如：-- "${flag}"`,
+          detail: null,
+        },
+      });
+      expect(fs.existsSync(path.join(tmp, 'calls.jsonl'))).toBe(false);
+    }
+  },
+);
+
+test('the standalone helper also runs when invoked through a symlink', async () => {
+  const helperScript = path.join(tmp, 'login.mjs');
+  fs.symlinkSync(
+    path.resolve('scripts/login-helpers/catbus-login.mjs'),
+    helperScript,
+  );
+  const result = await run('cookie', { helperScript, args: ['--no-install'] });
+  expect(result.exit).toBe(0);
+  expect(result.events.at(-1)).toMatchObject({ type: 'result' });
 });
