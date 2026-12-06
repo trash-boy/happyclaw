@@ -109,7 +109,11 @@ routes.onError((error, c) => {
     return c.json({ error: 'Credential name or key already exists' }, 409);
   return c.json({ error: 'Credential operation failed' }, 500);
 });
-routes.get('/', (c) => c.json({ apps: listCredentialApps(c.get('user').id) }));
+routes.get('/', (c) =>
+  c.json({
+    apps: listCredentialApps(c.get('user').id, c.get('user').role === 'admin'),
+  }),
+);
 routes.get('/audit', (c) => {
   const cursor = z.coerce
     .number()
@@ -139,9 +143,10 @@ routes.post('/apps', async (c) =>
 routes.get('/apps/:appId', (c) => {
   getCredentialApp(c.get('user').id, c.req.param('appId'));
   return c.json({
-    app: listCredentialApps(c.get('user').id).find(
-      (app) => app.id === c.req.param('appId'),
-    ),
+    app: listCredentialApps(
+      c.get('user').id,
+      c.get('user').role === 'admin',
+    ).find((app) => app.id === c.req.param('appId')),
   });
 });
 routes.patch('/apps/:appId', async (c) => {

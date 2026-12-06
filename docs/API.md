@@ -1806,7 +1806,11 @@ Runner、IPC 或 Provider 的保留变量；同名环境变量在启动时拒绝
 | `POST /apps/:appId/entries/:id/reveal` | 空对象                                                            | `{ value }`；读取记入审计                                                                        |
 | `GET /audit?before=:id`                | 可选正整数游标                                                    | `{ items, nextCursor }`；倒序最多 100 条，永不含值                                               |
 
-应用详情/列表含 `login_helper`（未配置为 null）。应用和条目均含 `expires_at`、
+应用详情/列表含 `login_helper`（未配置为 null），含可选 `methods: [{id,label}]`；
+`command`、`args` 仅返回给 admin，普通用户只能看到超时和方法配置。
+`methods` 最多 8 项，id 唯一且匹配 `^[a-z0-9_-]{1,32}$`，label 非空且最多 32 字符；
+省略或空数组表示单一默认方式。配置非空列表时，启动登录必须传入列表中的 `method`，
+缺失或不匹配返回 400；选中的 method 原样传入 helper 的 start 消息。应用和条目均含 `expires_at`、
 `expiring_soon`（七天以内，含过期）、`expired`；应用按到期优先排序。每次值替换从 helper
 result 的到期时间或 JWT 数字 `exp` 计算，只保存日期，不保存解码 payload。
 条目还返回 `expiry_alert`（未显式设置时为 `"auto"`）和 `expiry_alert_effective`（实际生效的
@@ -1824,14 +1828,14 @@ effective 为 `off`；refresh 临近到期、过期或删除时恢复 auto。
 启动及每分钟扫描复用 Web Push 提醒 owner 的已暴露/关联条目到期状态；按条目/到期时间
 持久去重，推送只含通用提示，不含键/值。无订阅不投递；每个到期时间尽力尝试一次。
 
-| 方法 / 路径（接前缀）                       | 请求 / 响应                                                                                  |
-| ------------------------------------------- | -------------------------------------------------------------------------------------------- |
-| `PUT /apps/:appId/login-helper`             | admin owner；`{ login_helper: {command,args?,timeout_seconds?} \| null }` → `{success:true}` |
-| `POST /apps/:appId/login`                   | owner；可省略请求体或 `{method?}` → 201 `{sessionId}`；同应用运行中返回 409                  |
-| `GET /apps/:appId/login/:sessionId?after=0` | owner；最多等待 20 秒，返回 `{events,seq,done}`                                              |
-| `POST /apps/:appId/login/:sessionId/answer` | owner；`{id,value}` → `{success:true}`；不回显答案                                           |
-| `POST /apps/:appId/login/:sessionId/cancel` | owner；取消进程组 → `{success:true}`                                                         |
-| `GET /apps/:appId/login/:sessionId/qr/:seq` | owner；返回 `{image}`，用现有 qrcode 库编码保留的 QR 事件                                    |
+| 方法 / 路径（接前缀）                       | 请求 / 响应                                                                                           |
+| ------------------------------------------- | ----------------------------------------------------------------------------------------------------- |
+| `PUT /apps/:appId/login-helper`             | admin owner；`{ login_helper: {command,args?,timeout_seconds?,methods?} \| null }` → `{success:true}` |
+| `POST /apps/:appId/login`                   | owner；可省略请求体或 `{method?}` → 201 `{sessionId}`；同应用运行中返回 409                           |
+| `GET /apps/:appId/login/:sessionId?after=0` | owner；最多等待 20 秒，返回 `{events,seq,done}`                                                       |
+| `POST /apps/:appId/login/:sessionId/answer` | owner；`{id,value}` → `{success:true}`；不回显答案                                                    |
+| `POST /apps/:appId/login/:sessionId/cancel` | owner；取消进程组 → `{success:true}`                                                                  |
+| `GET /apps/:appId/login/:sessionId/qr/:seq` | owner；返回 `{image}`，用现有 qrcode 库编码保留的 QR 事件                                             |
 
 WebSocket `credential_login {appId,sessionId,event}` 只发给 owner 的活跃非访客 Session。
 result 事件仅含更新键名；逐键审计 `login_refresh`，结果走用户编辑的关联回写/冲突路径。

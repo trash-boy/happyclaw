@@ -902,3 +902,34 @@ test.each([
     expect(r.stderr).toBe('');
   },
 );
+
+test('SMS prompts and both stages retain one isolated CATBUS_HOME and hide phone status', async () => {
+  const r = await run('sms', { args: ['--no-install'] });
+  expect(r.exit).toBe(0);
+  expect(r.events.filter((e) => e.type === 'prompt')).toEqual([
+    { type: 'prompt', id: 'phone', kind: 'text', label: '手机号' },
+    { type: 'prompt', id: 'sms_code', kind: 'code', label: '短信验证码' },
+  ]);
+  expect(r.calls[0].args).toContain('--phone');
+  expect(r.calls[1].args).toContain('--code');
+  expect(r.calls[1].args).not.toContain('--phone');
+  expect(new Set(r.calls.map((c) => c.home)).size).toBe(1);
+  expect(r.events).toContainEqual({
+    type: 'status',
+    message: '短信验证码已发送',
+  });
+  expect(JSON.stringify(r.events)).not.toContain('synthetic-phone');
+});
+
+test('cookie uses the requested password prompt and stdin', async () => {
+  const r = await run('cookie', { args: ['--no-install'] });
+  expect(r.exit).toBe(0);
+  expect(r.events).toContainEqual({
+    type: 'prompt',
+    id: 'cookie',
+    kind: 'password',
+    label: '粘贴浏览器里的 Cookie',
+  });
+  expect(r.calls[0].stdin).toBe('synthetic-cookie-answer');
+  expect(r.calls[0].args).not.toContain('synthetic-cookie-answer');
+});

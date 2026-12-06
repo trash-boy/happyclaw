@@ -609,3 +609,65 @@ test('Web roots retain directory names containing colons for sources and importe
   );
   expect(print).toHaveBeenCalledWith(expect.stringContaining('COLON'));
 });
+
+test('configured methods validate before spawn and reach the start message; app reads hide admin configuration', async () => {
+  const h = helper(`process.stdin.once('data', data => {
+    const start = JSON.parse(data);
+    console.log(JSON.stringify({type:'status',message:start.method}));
+    console.log(JSON.stringify({type:'result',values:{TOKEN:'synthetic'}}));
+  });`);
+  const methods = [{ id: 'sms', label: '短信验证码' }];
+  expect(
+    (await request('/login-helper', 'PUT', { login_helper: { ...h, methods } }))
+      .status,
+  ).toBe(200);
+  for (const method of [undefined, 'qrcode', 'SMS']) {
+    expect((await request('/login', 'POST', { method })).status).toBe(400);
+  }
+  for (const suffix of ['', '/apps/' + appId]) {
+    for (const role of ['member', 'admin']) {
+      const res = await api.request('/api/credentials' + suffix, {
+        headers: { 'x-role': role },
+      });
+      expect(res.status).toBe(200);
+      const body = (await res.json()) as any;
+      const config = (body.app ?? body.apps[0]).login_helper;
+      expect(config.methods).toEqual(methods);
+      if (role === 'admin') expect(config).toMatchObject(h);
+      else {
+        expect(config).not.toHaveProperty('command');
+        expect(config).not.toHaveProperty('args');
+      }
+    }
+  }
+  const res = await request(
+    '/login',
+    'POST',
+    { method: 'sms' },
+    { 'x-role': 'member' },
+  );
+  expect(res.status).toBe(201);
+  const { sessionId } = (await res.json()) as { sessionId: string };
+  expect(await terminal(sessionId)).toContainEqual(
+    expect.objectContaining({ type: 'status', message: 'sms' }),
+  );
+});
+
+test.each([
+  [{ id: 'UPPER', label: 'A' }],
+  [{ id: '', label: 'A' }],
+  [{ id: 'a'.repeat(33), label: 'A' }],
+  [{ id: 'sms', label: '长'.repeat(33) }],
+  [{ id: 'sms', label: '' }],
+  [
+    { id: 'sms', label: 'A' },
+    { id: 'sms', label: 'B' },
+  ],
+  Array.from({ length: 9 }, (_, i) => ({ id: String(i), label: 'A' })),
+])('rejects invalid methods %j', async (...methods) => {
+  const h = helper('process.exit(0)');
+  expect(
+    (await request('/login-helper', 'PUT', { login_helper: { ...h, methods } }))
+      .status,
+  ).toBe(400);
+});

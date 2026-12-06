@@ -204,7 +204,7 @@ function entries(appId: string): Entry[] {
     .prepare('SELECT * FROM credential_entries WHERE app_id=? ORDER BY key')
     .all(appId) as Entry[];
 }
-export function listCredentialApps(user: string) {
+export function listCredentialApps(user: string, isAdmin = false) {
   const now = Date.now();
   const apps = db()
     .prepare('SELECT * FROM credential_apps WHERE user_id=? ORDER BY name, id')
@@ -235,7 +235,15 @@ export function listCredentialApps(user: string) {
       return {
         ...app,
         login_helper: app.login_helper
-          ? (JSON.parse(app.login_helper) as LoginHelper)
+          ? (() => {
+              const helper = JSON.parse(app.login_helper) as LoginHelper;
+              return isAdmin
+                ? helper
+                : {
+                    timeout_seconds: helper.timeout_seconds,
+                    ...(helper.methods ? { methods: helper.methods } : {}),
+                  };
+            })()
           : null,
         expires_at:
           appEntries
@@ -1015,6 +1023,7 @@ export function stopCredentialSourceWatchers(): void {
 }
 
 export interface LoginHelper {
+  methods?: { id: string; label: string }[];
   command: string;
   args: string[];
   timeout_seconds: number;

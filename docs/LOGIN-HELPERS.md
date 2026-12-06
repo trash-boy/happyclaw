@@ -27,7 +27,12 @@ Configure an app through `PUT /api/credentials/apps/:appId/login-helper`:
   "login_helper": {
     "command": "/example/credential-helpers/catbus-login.mjs",
     "args": ["--platform", "xhs", "--catbus", "/example/tools/catbus"],
-    "timeout_seconds": 300
+    "timeout_seconds": 300,
+    "methods": [
+      { "id": "qrcode", "label": "扫码" },
+      { "id": "sms", "label": "短信验证码" },
+      { "id": "cookie", "label": "粘贴 Cookie" }
+    ]
   }
 }
 ```
@@ -36,7 +41,18 @@ Configure an app through `PUT /api/credentials/apps/:appId/login-helper`:
 root; it shares the source file ownership/path/permission checks (without the source's
 256 KiB file size limit). There are at most 16 arguments, each at most 256 characters.
 Timeout defaults to 300 seconds and ranges from 1 to 900. Paths above are placeholders.
-Arguments are configuration visible to the app owner; supply secrets through prompts.
+Only admins receive `command` and `args` in app detail/list responses; supply secrets through prompts.
+Optional `methods` contains at most eight `{id,label}` entries with unique IDs matching
+`^[a-z0-9_-]{1,32}$` and nonempty labels of at most 32 characters. Omitted or empty
+means a single default method. With a nonempty list, `POST /login` requires a configured
+`method`; missing/unknown values return 400 before spawning. The Web dialog offers a
+segmented picker, remembers the last successfully started method per app in localStorage,
+and falls back to the first method if that saved choice was removed. Admins can edit
+the JSON method list or apply the catbus preset shown above.
+
+If xhs QR confirmation fails upstream (including a qrcode finish error saying `成功`),
+choose SMS or Cookie in the dialog. SMS bypasses the QR finish path; the helper does
+not reinterpret that upstream QR error as success.
 
 ## JSONL protocol
 
@@ -160,13 +176,18 @@ The adapter supports the platform's available `qrcode`, `sms`, and `cookie` meth
 - SMS: catbus's shared `smsLogin` supports non-TTY two-step login: first `--phone`,
   which saves a ten-minute intermediate state at
   `cache/<platform>/sms-web-happyclaw.json`; then a second invocation with `--code`.
-  The adapter emits phone and code prompts and drives these separate calls. This is
+  Verified against the published npm `catbus-cli@0.3.0` source:
+  `dist/core/login.js` (`smsLogin`, `smsState`) saves/loads/clears this state;
+  `dist/platforms/xhs/web/commands.js` (`loginSms`) restores phone, cookies, device and
+  `pc_dsl` before verification. Both calls use the same account and isolated
+  `CATBUS_HOME`, kept alive until the entire helper ends. The adapter emits `phone`
+  (text, `手机号`), then `sms_code` (code, `短信验证码`) prompts. This is
   supported by the default xhs main scope; the normal SMS code is passed with `--code`,
   not on stdin. Its phone-bearing sent log becomes the constant status `短信验证码已发送`.
   Xianyu's QR handler has no stdin reads and no SMS method. Other platform-specific
   risk verification/captcha flows, creator scopes, password, OAuth and API-key
   methods are unsupported by this adapter and fail safely. It does not emulate a TTY.
-- Cookie: asks for a password-kind prompt and sends the value to `--cookie -` via stdin,
+- Cookie: asks for `cookie` (password, `粘贴浏览器里的 Cookie`) and sends the value to `--cookie -` via stdin,
   avoiding cookie contents in the process argument list.
 
 Catbus's normal store is `CATBUS_HOME` or `~/.catbus`, with credentials at

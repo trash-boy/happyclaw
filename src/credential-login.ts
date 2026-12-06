@@ -31,6 +31,20 @@ export const loginHelperSchema = z
       )
       .max(16)
       .default([]),
+    methods: z
+      .array(
+        z
+          .object({
+            id: z.string().regex(/^[a-z0-9_-]{1,32}$/),
+            label: z.string().trim().min(1).max(32),
+          })
+          .strict(),
+      )
+      .max(8)
+      .refine(
+        (methods) => new Set(methods.map((m) => m.id)).size === methods.length,
+      )
+      .optional(),
     timeout_seconds: z.number().int().min(1).max(900).default(300),
   })
   .strict();
@@ -191,6 +205,8 @@ export function startCredentialLogin(
   if (!app.login_helper)
     throw new CredentialSourceError('LOGIN_HELPER_MISSING');
   const helper = validateLoginHelper(JSON.parse(app.login_helper));
+  if (helper.methods?.length && !helper.methods.some((m) => m.id === method))
+    throw new CredentialSourceError('LOGIN_INVALID_METHOD');
   const sessionId = crypto.randomUUID();
   const env: Record<string, string> = { HAPPYCLAW_LOGIN_SESSION_ID: sessionId };
   for (const key of ['PATH', 'HOME', 'LANG', 'TZ'])

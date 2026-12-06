@@ -3,6 +3,7 @@ import { api, apiFetch } from '../../api/client';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Textarea } from '@/components/ui/textarea';
+import { SegmentedControl } from '@/components/common/SegmentedControl';
 import { Badge } from '@/components/ui/badge';
 import {
   Dialog,
@@ -25,7 +26,9 @@ const copy = {
     remove: '移除助手',
     cancel: '取消登录',
     start: '开始',
-    method: '登录方式（可选）',
+    method: '登录方式',
+    methods: '登录方式（JSON 数组）',
+    preset: 'catbus 预设',
     send: '提交',
     running: '登录进行中…',
     success: '已更新凭据',
@@ -47,7 +50,9 @@ const copy = {
     remove: 'Remove helper',
     cancel: 'Cancel login',
     start: 'Start',
-    method: 'Method (optional)',
+    method: 'Login method',
+    methods: 'Methods (JSON array)',
+    preset: 'catbus preset',
     send: 'Submit',
     running: 'Signing in…',
     success: 'Credentials updated',
@@ -68,8 +73,9 @@ const t = () =>
       : 'zh'
   ];
 export interface LoginHelper {
-  command: string;
-  args: string[];
+  command?: string;
+  args?: string[];
+  methods?: { id: string; label: string }[];
   timeout_seconds: number;
 }
 interface Event {
@@ -196,6 +202,7 @@ export function CredentialLogin({
   const base = `/api/credentials/apps/${appId}`;
   const [editor, setEditor] = useState(false),
     [command, setCommand] = useState(helper?.command ?? ''),
+    [methods, setMethods] = useState(JSON.stringify(helper?.methods ?? [])),
     [args, setArgs] = useState(JSON.stringify(helper?.args ?? [])),
     [timeout, setTimeoutSeconds] = useState(helper?.timeout_seconds ?? 300);
   const [open, setOpen] = useState(false),
@@ -207,6 +214,11 @@ export function CredentialLogin({
     [answered, setAnswered] = useState<number[]>([]),
     [error, setError] = useState(''),
     [busy, setBusy] = useState(false);
+  const availableMethods = helper?.methods ?? [];
+  const selectedMethod = availableMethods.some((m) => m.id === method)
+    ? method
+    : (availableMethods[0]?.id ?? '');
+  const storageKey = `credential-login-method:${appId}`;
   const url = `${base}/login/${session}`;
   useEffect(() => {
     if (!session || !open) return;
@@ -276,6 +288,11 @@ export function CredentialLogin({
           <Button
             variant="outline"
             onClick={() => {
+              try {
+                setMethod(localStorage.getItem(storageKey) ?? '');
+              } catch {
+                setMethod('');
+              }
               setError('');
               setEvents([]);
               setAnswered([]);
@@ -292,6 +309,7 @@ export function CredentialLogin({
             onClick={() => {
               setCommand(helper?.command ?? '');
               setArgs(JSON.stringify(helper?.args ?? []));
+              setMethods(JSON.stringify(helper?.methods ?? []));
               setTimeoutSeconds(helper?.timeout_seconds ?? 300);
               setError('');
               setEditor(true);
@@ -317,6 +335,7 @@ export function CredentialLogin({
                   login_helper: {
                     command,
                     args: JSON.parse(args),
+                    methods: JSON.parse(methods),
                     timeout_seconds: timeout,
                   },
                 });
@@ -345,6 +364,28 @@ export function CredentialLogin({
                 value={args}
                 onChange={(e) => setArgs(e.target.value)}
               />
+            </SettingsField>
+            <SettingsField label={t().methods} htmlFor="login-methods">
+              <Textarea
+                id="login-methods"
+                value={methods}
+                onChange={(e) => setMethods(e.target.value)}
+              />
+              <Button
+                type="button"
+                variant="outline"
+                onClick={() =>
+                  setMethods(
+                    JSON.stringify([
+                      { id: 'qrcode', label: '扫码' },
+                      { id: 'sms', label: '短信验证码' },
+                      { id: 'cookie', label: '粘贴 Cookie' },
+                    ]),
+                  )
+                }
+              >
+                {t().preset}
+              </Button>
             </SettingsField>
             <SettingsField label={t().timeout} htmlFor="login-timeout">
               <Input
@@ -412,8 +453,14 @@ export function CredentialLogin({
                 try {
                   const r = await api.post<{ sessionId: string }>(
                     `${base}/login`,
-                    method ? { method } : {},
+                    selectedMethod ? { method: selectedMethod } : {},
                   );
+                  try {
+                    if (selectedMethod)
+                      localStorage.setItem(storageKey, selectedMethod);
+                  } catch {
+                    /* Storage may be disabled. Login still works. */
+                  }
                   setSession(r.sessionId);
                   setError('');
                 } catch (err) {
@@ -423,12 +470,18 @@ export function CredentialLogin({
                 }
               }}
             >
-              <Input
-                aria-label={t().method}
-                value={method}
-                onChange={(e) => setMethod(e.target.value)}
-                maxLength={64}
-              />
+              {availableMethods.length > 0 && (
+                <SegmentedControl
+                  label={t().method}
+                  value={selectedMethod}
+                  options={availableMethods.map((m) => ({
+                    value: m.id,
+                    label: m.label,
+                  }))}
+                  onChange={setMethod}
+                  disabled={busy}
+                />
+              )}
               <Button disabled={busy}>{t().start}</Button>
             </form>
           )}

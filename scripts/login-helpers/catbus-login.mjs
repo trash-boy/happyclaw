@@ -433,12 +433,14 @@ async function main() {
     const base = ['auth', 'login', '--method', method, '-a', account];
     send({ type: 'status', message: '正在登录 / Signing in' });
     if (method === 'sms') {
-      const phone = await ask('phone', '手机号 / Phone', 'text');
+      const phone = await ask('phone', '手机号', 'text');
+      // catbus-cli 0.3.0 core/login.js smsLogin saves sms-web-happyclaw.json
+      // under CATBUS_HOME; both invocations must keep this same privateDir.
       await run([...base, '--phone', phone]);
-      const code = await ask('sms_code', '短信验证码 / SMS code', 'code');
+      const code = await ask('sms_code', '短信验证码', 'code');
       await run([...base, '--code', code]);
     } else if (method === 'cookie') {
-      const cookie = await ask('cookie', 'Cookie', 'password');
+      const cookie = await ask('cookie', '粘贴浏览器里的 Cookie', 'password');
       await run([...base, '--cookie', '-'], cookie);
     } else {
       const qrFile = path.join(

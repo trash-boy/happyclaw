@@ -244,3 +244,83 @@ test('admin roots editor reads settings and persists a list, including explicit 
     credentialSyncRoots: [],
   });
 });
+
+test('method picker starts only on submit, remembers per app and falls back after removal', async () => {
+  localStorage.clear();
+  const methods = [
+    { id: 'qrcode', label: '扫码' },
+    { id: 'sms', label: '短信验证码' },
+    { id: 'cookie', label: '粘贴 Cookie' },
+  ];
+  const changed = vi.fn(async () => {});
+  mocks.apiFetch.mockImplementation(() => new Promise(() => {}));
+  const render = async (appId: string, choices = methods) =>
+    act(async () =>
+      root.render(
+        <CredentialLogin
+          appId={appId}
+          helper={{ timeout_seconds: 300, methods: choices }}
+          isAdmin={false}
+          onChanged={changed}
+        />,
+      ),
+    );
+  await render('app');
+  await click(/Sign in again|重新登录/);
+  expect(mocks.post).not.toHaveBeenCalled();
+  await click(/^短信验证码$/);
+  expect(mocks.post).not.toHaveBeenCalled();
+  await submit();
+  expect(mocks.post).toHaveBeenCalledWith('/api/credentials/apps/app/login', {
+    method: 'sms',
+  });
+  await click(/Cancel login|取消登录/);
+  await click(/Sign in again|重新登录/);
+  expect(document.querySelector('[aria-pressed="true"]')?.textContent).toBe(
+    '短信验证码',
+  );
+  await click(/^Close$|^关闭$/);
+  await render('other');
+  await click(/Sign in again|重新登录/);
+  expect(document.querySelector('[aria-pressed="true"]')?.textContent).toBe(
+    '扫码',
+  );
+  await click(/^Close$|^关闭$/);
+  await render('app', [methods[2]]);
+  await click(/Sign in again|重新登录/);
+  expect(document.querySelector('[aria-pressed="true"]')?.textContent).toBe(
+    '粘贴 Cookie',
+  );
+  localStorage.clear();
+});
+
+test('admin editor applies and saves the catbus methods preset', async () => {
+  await act(async () =>
+    root.render(
+      <CredentialLogin
+        appId="app"
+        helper={{ command: '/helper', args: [], timeout_seconds: 300 }}
+        isAdmin
+        onChanged={async () => {}}
+      />,
+    ),
+  );
+  await click(/^Login helper$|^登录助手$/);
+  await click(/catbus/);
+  await submit();
+  expect(mocks.put).toHaveBeenCalledWith(
+    '/api/credentials/apps/app/login-helper',
+    {
+      login_helper: {
+        command: '/helper',
+        args: [],
+        timeout_seconds: 300,
+        methods: [
+          { id: 'qrcode', label: '扫码' },
+          { id: 'sms', label: '短信验证码' },
+          { id: 'cookie', label: '粘贴 Cookie' },
+        ],
+      },
+    },
+  );
+});
