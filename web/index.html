@@ -2,6 +2,13 @@
 <html lang="zh-CN">
   <head>
     <meta charset="UTF-8" />
+    <!-- iOS PWA: seed the subpath-aware hash before React Router starts. -->
+    <script>
+      if (navigator.standalone && !window.location.hash) {
+        var launchPath = window.location.pathname + window.location.search;
+        window.history.replaceState(window.history.state, '', launchPath + '#' + launchPath);
+      }
+    </script>
     <link
       rel="icon"
       type="image/png"
