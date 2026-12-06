@@ -238,6 +238,8 @@ describe('schema version head', () => {
     // (schema-v95-credential-vault.test.ts).
     // v96: linked credential sources and reversible per-entry source mappings
     // (schema-v96-credential-sources.test.ts).
-    expect(db.CURRENT_SCHEMA_VERSION).toBe(96);
+    // v97: login helpers, expiry and persisted credential sync roots
+    // (schema-v97-credential-login.test.ts).
+    expect(db.CURRENT_SCHEMA_VERSION).toBe(97);
   });
 });

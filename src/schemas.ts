@@ -874,6 +874,10 @@ export const RegistrationConfigSchema = z.object({
 
 export const SystemSettingsSchema = z
   .object({
+    credentialSyncRoots: z
+      .array(z.string().min(1).max(4096))
+      .max(32)
+      .optional(),
     containerTimeout: z.number().int().min(60000).max(86400000).optional(),
     idleTimeout: z.number().int().min(60000).max(86400000).optional(),
     containerMaxOutputSize: z

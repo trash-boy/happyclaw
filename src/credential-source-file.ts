@@ -5,6 +5,7 @@ import crypto from 'node:crypto';
 import { isUtf8 } from 'node:buffer';
 import { fileURLToPath } from 'node:url';
 import { DATA_DIR } from './data-directory.js';
+import { resolveCredentialSyncRoots } from './credential-sync-settings.js';
 
 export class CredentialSourceError extends Error {
   constructor(public code: string) {
@@ -45,18 +46,18 @@ function canonical(file: string): string {
 }
 export function validateCredentialSourcePath(
   file: string,
-  roots = process.env.HAPPYCLAW_CREDENTIAL_SYNC_ROOTS,
+  roots: string | string[] = resolveCredentialSyncRoots(),
   dataDir = DATA_DIR,
+  executable = false,
 ): string {
-  if (!roots) return fail('SOURCE_DISABLED');
+  if (!roots || roots.length === 0) return fail('SOURCE_DISABLED');
   if (!path.isAbsolute(file)) return fail('SOURCE_PATH_ABSOLUTE');
   try {
     const resolved = fs.realpathSync(file);
-    const allowed = roots
-      .split(':')
-      .filter(Boolean)
-      .filter(path.isAbsolute)
-      .map(canonical);
+    const allowed = validateCredentialSyncRoots(
+      Array.isArray(roots) ? roots : roots.split(':').filter(Boolean),
+      dataDir,
+    );
     if (!allowed.some((root) => inside(resolved, root)))
       return fail('SOURCE_OUTSIDE_ROOTS');
     if (
@@ -67,9 +68,10 @@ export function validateCredentialSourcePath(
       return fail('SOURCE_FORBIDDEN_PATH');
     const stat = fs.statSync(resolved);
     if (!stat.isFile()) return fail('SOURCE_NOT_FILE');
-    if (stat.size > 256 * 1024) return fail('SOURCE_TOO_LARGE');
+    if (!executable && stat.size > 256 * 1024) return fail('SOURCE_TOO_LARGE');
     if (stat.uid !== process.getuid?.()) return fail('SOURCE_OWNER');
     if (stat.mode & 0o022) return fail('SOURCE_PERMISSIONS');
+    if (executable) fs.accessSync(resolved, fs.constants.X_OK);
     return resolved;
   } catch (error) {
     if (error instanceof CredentialSourceError) throw error;
@@ -431,7 +433,7 @@ export function rewriteSourceFile(
 }
 export function readCredentialSource(
   file: string,
-  roots?: string,
+  roots?: string | string[],
   dataDir?: string,
 ) {
   const resolved = validateCredentialSourcePath(file, roots, dataDir);
@@ -470,7 +472,7 @@ export function writeCredentialSource(
   file: string,
   content: string,
   expectedHash: string,
-  roots?: string,
+  roots?: string | string[],
   dataDir?: string,
 ): void {
   if (Buffer.byteLength(content) > 256 * 1024) return fail('SOURCE_TOO_LARGE');
@@ -504,4 +506,33 @@ export function writeCredentialSource(
     if (fd !== undefined) fs.closeSync(fd);
     fs.rmSync(temp, { force: true });
   }
+}
+
+export function validateCredentialSyncRoots(
+  roots: string[],
+  dataDir = DATA_DIR,
+): string[] {
+  return [
+    ...new Set(
+      roots.map((root) => {
+        if (!path.isAbsolute(root)) return fail('SOURCE_PATH_ABSOLUTE');
+        try {
+          const resolved = fs.realpathSync(root);
+          if (!fs.statSync(resolved).isDirectory())
+            return fail('SOURCE_NOT_DIRECTORY');
+          if (
+            resolved === path.parse(resolved).root ||
+            [installDir, path.join(dataDir, 'config')].some((dir) =>
+              inside(resolved, canonical(dir)),
+            )
+          )
+            return fail('SOURCE_FORBIDDEN_PATH');
+          return resolved;
+        } catch (error) {
+          if (error instanceof CredentialSourceError) throw error;
+          return fail('SOURCE_UNREADABLE');
+        }
+      }),
+    ),
+  ];
 }

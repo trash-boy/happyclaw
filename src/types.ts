@@ -956,6 +956,12 @@ export interface UsageLimitWaitSnapshot {
 }
 
 export type WsMessageOut =
+  | {
+      type: 'credential_login';
+      appId: string;
+      sessionId: string;
+      event: import('./credential-login.js').SequencedLoginEvent;
+    }
   | import('./automation-contract.js').AutomationWsEvent
   | import('./work-items.js').WorkItemWsEvent
   | {

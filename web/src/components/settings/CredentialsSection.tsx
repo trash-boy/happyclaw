@@ -1,3 +1,9 @@
+import {
+  CredentialLogin,
+  CredentialSyncRoots,
+  ExpiryBadge,
+  type LoginHelper,
+} from './CredentialLogin';
 import { useCallback, useEffect, useState, type FormEvent } from 'react';
 import { Copy, Eye, EyeOff, Pencil, Plus, Trash2 } from 'lucide-react';
 import { toast } from 'sonner';
@@ -37,6 +43,9 @@ interface Source {
   last_error: string | null;
 }
 interface Entry {
+  expires_at: string | null;
+  expired: boolean;
+  expiring_soon: boolean;
   source_id: string | null;
   source_key: string | null;
   source_missing: boolean;
@@ -48,6 +57,9 @@ interface Entry {
   updated_at: string;
 }
 interface App {
+  login_helper: LoginHelper | null;
+  expired: boolean;
+  expiring_soon: boolean;
   id: string;
   name: string;
   slug: string;
@@ -199,6 +211,7 @@ export function CredentialsSection() {
   }
   return (
     <div className="space-y-6">
+      {isAdmin && <CredentialSyncRoots />}
       {error && (
         <p role="alert" className="text-body text-error">
           {error}
@@ -232,7 +245,15 @@ export function CredentialsSection() {
             .map((item) => (
               <SettingsRow
                 key={item.id}
-                label={item.name}
+                label={
+                  <span className="flex flex-wrap items-center gap-2">
+                    {item.name}
+                    <ExpiryBadge
+                      expired={item.expired}
+                      expiring_soon={item.expiring_soon}
+                    />
+                  </span>
+                }
                 description={`${item.slug} · ${item.entries.length} 项`}
                 control={
                   <Button
@@ -297,6 +318,13 @@ export function CredentialsSection() {
             </>
           }
         >
+          <CredentialLogin
+            key={app.id}
+            appId={app.id}
+            helper={app.login_helper}
+            isAdmin={isAdmin}
+            onChanged={load}
+          />
           <SettingsSection
             title="关联文件"
             description="文件变更会自动同步；编辑来自文件的凭据也会回写文件。"
@@ -388,6 +416,10 @@ export function CredentialsSection() {
                 label={
                   <span className="flex flex-wrap items-center gap-2">
                     {entry.key}
+                    <ExpiryBadge
+                      expired={entry.expired}
+                      expiring_soon={entry.expiring_soon}
+                    />
                     {entry.source_id && (
                       <Badge variant="outline">来自文件</Badge>
                     )}
@@ -404,6 +436,9 @@ export function CredentialsSection() {
                     </span>
                     <br />
                     {new Date(entry.updated_at).toLocaleString()}
+                    {entry.expires_at && (
+                      <> · {new Date(entry.expires_at).toLocaleString()}</>
+                    )}
                   </>
                 }
                 control={

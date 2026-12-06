@@ -1,3 +1,9 @@
+import { deliverToUser } from './web-push.js';
+import { setCredentialExpiryNotice } from './credential-store.js';
+import {
+  setCredentialLoginPush,
+  stopCredentialLogins,
+} from './credential-login.js';
 import { webListenOptions } from './web-listen-options.js';
 import credentialRoutes from './routes/credentials.js';
 import { resolveRequestSessionToken } from './middleware/auth.js';
@@ -2375,6 +2381,8 @@ function safeBroadcast(
       continue;
     }
 
+    if (msg.type === 'credential_login' && session.role === 'guest') continue;
+
     // Host-mode workspace events are admin-only, except for a guest whose
     // active grant on this workspace already put it in allowedUserIds.
     if (
@@ -4051,6 +4059,7 @@ export async function shutdownWebServer(): Promise<void> {
     }
   }
   wsClients.clear();
+  stopCredentialLogins();
   // Close WebSocket server
   if (wss) {
     wss.close();
@@ -4064,3 +4073,21 @@ export async function shutdownWebServer(): Promise<void> {
 }
 
 export type { WebDeps } from './web-context.js';
+
+setCredentialLoginPush((user, appId, sessionId, event) =>
+  safeBroadcast(
+    { type: 'credential_login', appId, sessionId, event },
+    false,
+    new Set([user]),
+  ),
+);
+
+setCredentialExpiryNotice(async ({ user_id, entry_id }) => {
+  await deliverToUser(user_id, {
+    title: '凭据即将到期 / Credentials expiring',
+    body: '请打开密码管理检查到期状态。 / Check expiry in Credentials.',
+    tag: `credential-expiry:${entry_id}`,
+    path: '/settings?tab=credentials',
+    kind: 'credential_expiry',
+  });
+});

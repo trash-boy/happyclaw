@@ -1,3 +1,9 @@
+import {
+  resolveCredentialSyncRoots,
+  persistCredentialSyncRoots,
+} from './credential-sync-settings.js';
+import { validateCredentialSyncRoots } from './credential-source-file.js';
+import { revalidateCredentialSources } from './credential-store.js';
 import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
@@ -5242,6 +5248,7 @@ const SYSTEM_SETTINGS_FILE = path.join(
 );
 
 export interface SystemSettings {
+  credentialSyncRoots: string[];
   containerTimeout: number;
   idleTimeout: number;
   containerMaxOutputSize: number;
@@ -5300,6 +5307,7 @@ export const DEPLOYMENT_MODES: readonly DeploymentMode[] = [
 const MAX_LOGIN_LOCKOUT_MINUTES = 1440;
 
 const DEFAULT_SYSTEM_SETTINGS: SystemSettings = {
+  credentialSyncRoots: [],
   containerTimeout: 1800000,
   idleTimeout: 1800000,
   containerMaxOutputSize: 10485760,
@@ -5486,6 +5494,7 @@ function normalizeSystemSettings(
   }
 
   const normalized: SystemSettings = {
+    credentialSyncRoots: resolveCredentialSyncRoots(),
     containerTimeout: numberField(
       'containerTimeout',
       DEFAULT_SYSTEM_SETTINGS.containerTimeout,
@@ -5639,9 +5648,16 @@ export function getSystemSettings(): SystemSettings {
   if (_settingsCache) {
     try {
       const mtimeMs = fs.statSync(SYSTEM_SETTINGS_FILE).mtimeMs;
-      if (mtimeMs === _settingsMtimeMs) return _settingsCache;
+      if (mtimeMs === _settingsMtimeMs)
+        return {
+          ..._settingsCache,
+          credentialSyncRoots: resolveCredentialSyncRoots(),
+        };
     } catch {
-      return _settingsCache; // file gone or stat failed — cached value is still valid
+      return {
+        ..._settingsCache,
+        credentialSyncRoots: resolveCredentialSyncRoots(),
+      }; // file gone or stat failed — cached value is still valid
     }
   }
 
@@ -5716,10 +5732,20 @@ function writeSystemSettingsFile(content: Record<string, unknown>): void {
 export function saveSystemSettings(
   partial: Partial<SystemSettings>,
 ): SystemSettings {
+  const credentialRoots =
+    partial.credentialSyncRoots === undefined
+      ? undefined
+      : validateCredentialSyncRoots(partial.credentialSyncRoots);
   const existing = getSystemSettings();
   const merged = normalizeSystemSettings({ ...existing, ...partial }, 'api');
 
+  if (credentialRoots !== undefined)
+    merged.credentialSyncRoots = credentialRoots;
   writeSystemSettingsFile(merged as unknown as Record<string, unknown>);
+  if (credentialRoots !== undefined) {
+    persistCredentialSyncRoots(credentialRoots);
+    revalidateCredentialSources();
+  }
 
   // Update in-memory cache immediately
   _settingsCache = merged;
@@ -5741,6 +5767,10 @@ export function saveSystemSettings(
 export function saveSystemSettingKeys(
   partial: Partial<SystemSettings>,
 ): SystemSettings {
+  const credentialRoots =
+    partial.credentialSyncRoots === undefined
+      ? undefined
+      : validateCredentialSyncRoots(partial.credentialSyncRoots);
   let stored: Record<string, unknown> = {};
   try {
     if (fs.existsSync(SYSTEM_SETTINGS_FILE)) {
@@ -5758,10 +5788,16 @@ export function saveSystemSettingKeys(
     { ...getSystemSettings(), ...partial },
     'api',
   );
+  if (credentialRoots !== undefined)
+    normalized.credentialSyncRoots = credentialRoots;
   for (const key of SYSTEM_SETTING_KEYS) {
     if (partial[key] !== undefined) stored[key] = normalized[key];
   }
   writeSystemSettingsFile(stored);
+  if (credentialRoots !== undefined) {
+    persistCredentialSyncRoots(credentialRoots);
+    revalidateCredentialSources();
+  }
   _settingsCache = null;
   _settingsMtimeMs = 0;
   return getSystemSettings();

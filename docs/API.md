@@ -1782,6 +1782,8 @@ Bearer 无需 CSRF token，浏览器仍由 SameSite=Strict Cookie、CORS 与 Web
 
 ### 密码管理 REST
 
+登录助手协议、限制、catbus 适配器及客户端示例见 [LOGIN-HELPERS.md](LOGIN-HELPERS.md)。
+
 前缀 `/api/credentials`，仅当前非访客账号；管理员不能读取其他用户。所有响应 no-store。
 应用字段：`name`（1–128）、`slug`（小写字母/数字开头，后续可用 `_`/`-`，最多 64）、
 `icon?`、`url?`（HTTP(S)）、`notes?`。条目字段：`key`（1–128，自定义）、
@@ -1803,6 +1805,26 @@ Runner、IPC 或 Provider 的保留变量；同名环境变量在启动时拒绝
 | `POST /apps/:appId/entries/:id/reveal` | 空对象                                             | `{ value }`；读取记入审计                                                                        |
 | `GET /audit?before=:id`                | 可选正整数游标                                     | `{ items, nextCursor }`；倒序最多 100 条，永不含值                                               |
 
+应用详情/列表含 `login_helper`（未配置为 null）。应用和条目均含 `expires_at`、
+`expiring_soon`（七天以内，含过期）、`expired`；应用按到期优先排序。每次值替换从 helper
+result 的到期时间或 JWT 数字 `exp` 计算，只保存日期，不保存解码 payload。
+启动及每分钟扫描复用 Web Push 提醒 owner 的已暴露/关联条目到期状态；按条目/到期时间
+持久去重，推送只含通用提示，不含键/值。无订阅不投递；每个到期时间尽力尝试一次。
+
+| 方法 / 路径（接前缀）                       | 请求 / 响应                                                                                  |
+| ------------------------------------------- | -------------------------------------------------------------------------------------------- |
+| `PUT /apps/:appId/login-helper`             | admin owner；`{ login_helper: {command,args?,timeout_seconds?} \| null }` → `{success:true}` |
+| `POST /apps/:appId/login`                   | owner；可省略请求体或 `{method?}` → 201 `{sessionId}`；同应用运行中返回 409                  |
+| `GET /apps/:appId/login/:sessionId?after=0` | owner；最多等待 20 秒，返回 `{events,seq,done}`                                              |
+| `POST /apps/:appId/login/:sessionId/answer` | owner；`{id,value}` → `{success:true}`；不回显答案                                           |
+| `POST /apps/:appId/login/:sessionId/cancel` | owner；取消进程组 → `{success:true}`                                                         |
+| `GET /apps/:appId/login/:sessionId/qr/:seq` | owner；返回 `{image}`，用现有 qrcode 库编码保留的 QR 事件                                    |
+
+WebSocket `credential_login {appId,sessionId,event}` 只发给 owner 的活跃非访客 Session。
+result 事件仅含更新键名；逐键审计 `login_refresh`，结果走用户编辑的关联回写/冲突路径。
+助手程序必须位于同步根目录内、绝对路径、服务 uid 拥有、不可组/全局写且可执行；禁 shell。
+配置只允许 admin owner。stderr 仅有界脱敏调试缓存，不进入客户端或普通日志。
+
 密钥或条目不存在/不属于本人返回 404；输入错误 400，重名 409。内部错误不返回密文或值。
 关联文件（linked sources）：应用列表/详情增加 `sources`，每项包含
 `{ id, app_id, path, format, key_prefix, created_at, last_synced_at, last_error, last_file_hash }`；
@@ -1818,7 +1840,10 @@ Runner、IPC 或 Provider 的保留变量；同名环境变量在启动时拒绝
 | `DELETE /apps/:appId/sources/:id`    | 无                                                  | 同上，单项 URL                                                     |
 | `POST /apps/:appId/sources/:id/sync` | 无                                                  | `{ source }`，立即同步；错误也保存到 `last_error`                  |
 
-服务进程必须设置 `HAPPYCLAW_CREDENTIAL_SYNC_ROOTS`（冒号分隔的绝对根目录）；未设置时禁用文件同步。
+同步根目录优先使用管理员 Web 系统设置 `credentialSyncRoots`（SQLite 持久化），其次环境变量
+`HAPPYCLAW_CREDENTIAL_SYNC_ROOTS`（冒号分隔），最后禁用；Web 空列表显式禁用。
+根目录须绝对、存在且为目录，不能为 `/`、安装目录或 `DATA_DIR/config` 及其子目录。
+更改后重新验证现有关联，超出根目录的关联保留并标记 `SOURCE_OUTSIDE_ROOTS`，停止同步。
 文件路径必须绝对、realpath 位于白名单内，禁止符号链接逃逸、安装目录及 `DATA_DIR/config`。
 只接受服务 uid 拥有、非组/全局可写、最大 256 KiB 的普通文件，每次读写重新验证。
 400 错误的 `code` 包括 `SOURCE_DISABLED`、`SOURCE_PATH_ABSOLUTE`、`SOURCE_OUTSIDE_ROOTS`、

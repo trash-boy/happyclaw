@@ -2634,6 +2634,7 @@ export function initDatabase(
   // v94 -> v95: per-user credential vault/audit and hashed native pair codes.
   // New additive tables; no existing secrets or sessions are rewritten.
   // v95 -> v96: linked credential sources and reversible per-entry mappings.
+  // v96 -> v97: login helpers, entry expiry and DB-backed sync root setting.
   initCredentialStore(db, path.dirname(STORE_DIR));
 
   // v63 -> v64: early Feishu reply enrichment embedded quoted ancestors in

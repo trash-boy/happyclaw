@@ -3760,6 +3760,7 @@ function toSystemSettingsResponse(
   settings: ReturnType<typeof getSystemSettings>,
 ) {
   return {
+    credentialSyncRoots: settings.credentialSyncRoots,
     containerTimeout: settings.containerTimeout,
     idleTimeout: settings.idleTimeout,
     containerMaxOutputSize: settings.containerMaxOutputSize,
@@ -3783,7 +3784,12 @@ function changedSettingFields(
 
 configRoutes.get('/system', authMiddleware, systemConfigMiddleware, (c) => {
   try {
-    return c.json(toSystemSettingsResponse(getSystemSettings()));
+    const response = toSystemSettingsResponse(getSystemSettings());
+    return c.json(
+      c.get('user').role === 'admin'
+        ? response
+        : { ...response, credentialSyncRoots: undefined },
+    );
   } catch (err) {
     logger.error({ err }, 'Failed to load system settings');
     return c.json({ error: 'Failed to load system settings' }, 500);
@@ -3805,6 +3811,11 @@ configRoutes.put(
     }
 
     try {
+      if (
+        validation.data.credentialSyncRoots !== undefined &&
+        c.get('user').role !== 'admin'
+      )
+        return c.json({ error: 'Admin required' }, 403);
       const before = toSystemSettingsResponse(getSystemSettings());
       // Deprecated compatibility inputs. Accept them so stale Web clients do
       // not fail the whole request, but never persist or apply them.
@@ -3837,7 +3848,11 @@ configRoutes.put(
           details: { changed_fields: changedFields },
         });
       }
-      return c.json(response);
+      return c.json(
+        c.get('user').role === 'admin'
+          ? response
+          : { ...response, credentialSyncRoots: undefined },
+      );
     } catch (err) {
       const message =
         err instanceof Error ? err.message : 'Invalid system settings payload';

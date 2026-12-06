@@ -1,3 +1,4 @@
+import { bindCredentialSettings } from './credential-sync-settings.js';
 import path from 'node:path';
 import fs from 'node:fs';
 import { DATA_DIR } from './data-directory.js';
@@ -42,6 +43,7 @@ export function initCredentialStore(
     ? path.join(dataDir, 'config', 'credential-vault.key')
     : undefined;
   database = connection;
+  bindCredentialSettings(connection);
   if (!connection) return;
   connection.exec(`
     CREATE TABLE IF NOT EXISTS credential_apps (
@@ -70,6 +72,14 @@ export function initCredentialStore(
       expires_at INTEGER NOT NULL
     );
   `);
+  connection.exec(
+    `CREATE TABLE IF NOT EXISTS credential_settings(key TEXT PRIMARY KEY,value TEXT NOT NULL);`,
+  );
+  const appColumns = connection
+    .prepare('PRAGMA table_info(credential_apps)')
+    .all() as Array<{ name: string }>;
+  if (!appColumns.some((c) => c.name === 'login_helper'))
+    connection.exec('ALTER TABLE credential_apps ADD COLUMN login_helper TEXT');
   // v96: additive and idempotent for both fresh databases and v95 upgrades.
   connection.exec(`CREATE TABLE IF NOT EXISTS credential_sources (
     id TEXT PRIMARY KEY, app_id TEXT NOT NULL REFERENCES credential_apps(id) ON DELETE CASCADE,
@@ -82,6 +92,8 @@ export function initCredentialStore(
   for (const [name, type] of [
     ['source_id', 'TEXT REFERENCES credential_sources(id) ON DELETE SET NULL'],
     ['source_key', 'TEXT'],
+    ['expires_at', 'TEXT'],
+    ['expiry_notice_for', 'TEXT'],
     ['source_mapping', 'TEXT'],
     [
       'source_missing',
@@ -95,6 +107,31 @@ export function initCredentialStore(
   connection.exec(
     'CREATE INDEX IF NOT EXISTS idx_credential_entries_source ON credential_entries(source_id)',
   );
+  // Backfill only when adding the expiry column; ciphertext and audit remain untouched.
+  // An unavailable key must not create a new key or prevent the schema upgrade.
+  if (
+    !columns.some((column) => column.name === 'expires_at') &&
+    fs.existsSync(
+      vaultKeyFile ?? path.join(DATA_DIR, 'config', 'credential-vault.key'),
+    )
+  ) {
+    const previous = connection
+      .prepare(
+        'SELECT e.*,a.user_id FROM credential_entries e JOIN credential_apps a ON a.id=e.app_id',
+      )
+      .all() as Array<Entry & { user_id: string }>;
+    connection.transaction(() => {
+      for (const entry of previous) {
+        try {
+          connection
+            .prepare('UPDATE credential_entries SET expires_at=? WHERE id=?')
+            .run(jwtExpiry(decryptEntry(entry.user_id, entry)), entry.id);
+        } catch {
+          /* inaccessible legacy entry; recompute on its next value replacement */
+        }
+      }
+    })();
+  }
 }
 export interface CredentialApp {
   id: string;
@@ -104,10 +141,13 @@ export interface CredentialApp {
   icon: string | null;
   url: string | null;
   notes: string;
+  login_helper: string | null;
   created_at: string;
   updated_at: string;
 }
 interface Entry {
+  expiry_notice_for: string | null;
+  expires_at: string | null;
   source_id: string | null;
   source_key: string | null;
   source_mapping: string | null;
@@ -123,6 +163,7 @@ interface Entry {
   updated_by: string;
 }
 export interface EntryInput {
+  expires_at?: string | null;
   value?: string;
   expose_to_agents?: boolean;
   env_var_name?: string | null;
@@ -163,23 +204,40 @@ export function listCredentialApps(user: string) {
   const apps = db()
     .prepare('SELECT * FROM credential_apps WHERE user_id=? ORDER BY name, id')
     .all(user) as CredentialApp[];
-  return apps.map((app) => ({
-    ...app,
-    sources: listCredentialSources(user, app.id),
-    entries: entries(app.id).map(
-      ({
-        encrypted_value: _value,
-        key_id: _key,
-        source_mapping: _mapping,
-        ...entry
-      }) => ({
-        ...entry,
-        expose_to_agents: !!entry.expose_to_agents,
-        source_missing: !!entry.source_missing,
-        masked_value: '••••••••',
-      }),
-    ),
-  }));
+  return apps
+    .map((app) => ({
+      ...app,
+      login_helper: app.login_helper
+        ? (JSON.parse(app.login_helper) as LoginHelper)
+        : null,
+      ...expiryState(
+        entries(app.id)
+          .map((e) => e.expires_at)
+          .filter((d): d is string => !!d)
+          .sort()[0] ?? null,
+      ),
+      sources: listCredentialSources(user, app.id),
+      entries: entries(app.id).map(
+        ({
+          encrypted_value: _value,
+          key_id: _key,
+          source_mapping: _mapping,
+          expiry_notice_for: _notice,
+          ...entry
+        }) => ({
+          ...entry,
+          ...expiryState(entry.expires_at),
+          expose_to_agents: !!entry.expose_to_agents,
+          source_missing: !!entry.source_missing,
+          masked_value: '••••••••',
+        }),
+      ),
+    }))
+    .sort(
+      (a, b) =>
+        Number(b.expired || b.expiring_soon) -
+        Number(a.expired || a.expiring_soon),
+    );
 }
 export function createCredentialApp(
   user: string,
@@ -300,6 +358,15 @@ export function putCredentialEntry(
       .run(now, appId);
     if (!syncingSource)
       audit(user, user, appId, key, previous ? 'entry_update' : 'entry_create');
+    if (input.value !== undefined)
+      db()
+        .prepare('UPDATE credential_entries SET expires_at=? WHERE id=?')
+        .run(
+          input.expires_at
+            ? new Date(input.expires_at).toISOString()
+            : jwtExpiry(input.value),
+          id,
+        );
     const current = db()
       .prepare('SELECT * FROM credential_entries WHERE id=?')
       .get(id) as Entry;
@@ -560,7 +627,7 @@ export function syncCredentialSource(
   user: string,
   appId: string,
   id: string,
-  roots?: string,
+  roots?: string | string[],
 ): CredentialSource {
   const source = getSource(user, appId, id);
   try {
@@ -658,7 +725,12 @@ export function syncCredentialSource(
   } catch (error) {
     db()
       .prepare('UPDATE credential_sources SET last_error=? WHERE id=?')
-      .run(sourceFailure(error), id);
+      .run(
+        sourceFailure(error) === 'SOURCE_DISABLED'
+          ? 'SOURCE_OUTSIDE_ROOTS'
+          : sourceFailure(error),
+        id,
+      );
     throw error instanceof CredentialSourceError
       ? error
       : new CredentialSourceError('SOURCE_UNREADABLE');
@@ -669,7 +741,7 @@ export function createCredentialSource(
   user: string,
   appId: string,
   input: { path: string; format: SourceFormat; key_prefix?: string },
-  roots?: string,
+  roots?: string | string[],
 ): CredentialSource {
   getCredentialApp(user, appId);
   const file = validateCredentialSourcePath(input.path, roots, sourceDataDir);
@@ -903,11 +975,13 @@ function reconcileSourceWatchers(): void {
 }
 export function startCredentialSourceWatchers(): void {
   stopCredentialSourceWatchers();
-  if (!process.env.HAPPYCLAW_CREDENTIAL_SYNC_ROOTS) return;
+  if (!database) return;
   for (const source of allSources()) safeSync(source);
+  scanCredentialExpiryNotices();
   sourceRescan = setInterval(() => {
     for (const source of allSources()) safeSync(source);
     reconcileSourceWatchers();
+    scanCredentialExpiryNotices();
   }, 60_000);
   sourceRescan.unref?.();
   reconcileSourceWatchers();
@@ -919,4 +993,123 @@ export function stopCredentialSourceWatchers(): void {
   sourceWatchers.clear();
   for (const timer of sourceDebounces.values()) clearTimeout(timer);
   sourceDebounces.clear();
+}
+
+export interface LoginHelper {
+  command: string;
+  args: string[];
+  timeout_seconds: number;
+}
+export function setCredentialLoginHelper(
+  user: string,
+  appId: string,
+  helper: LoginHelper | null,
+): void {
+  getCredentialApp(user, appId);
+  db()
+    .prepare('UPDATE credential_apps SET login_helper=? WHERE id=?')
+    .run(helper ? JSON.stringify(helper) : null, appId);
+  audit(user, user, appId, null, 'login_helper_update');
+}
+export function refreshCredentialLogin(
+  user: string,
+  appId: string,
+  values: Record<string, string>,
+  expires_at?: string,
+): string[] {
+  getCredentialApp(user, appId);
+  const finish = writeLinkedEntries(
+    user,
+    appId,
+    new Map(Object.entries(values)),
+  );
+  batchingEntries = true;
+  try {
+    db().transaction(() => {
+      finish();
+      for (const [key, value] of Object.entries(values)) {
+        registerCredentialSecret(value);
+        putCredentialEntry(user, appId, key, { value, expires_at });
+        audit(user, user, appId, key, 'login_refresh');
+      }
+    })();
+  } finally {
+    batchingEntries = false;
+  }
+  return Object.keys(values);
+}
+export function revalidateCredentialSources(): void {
+  if (!database) return;
+  for (const source of allSources()) {
+    try {
+      validateCredentialSourcePath(source.path, undefined, sourceDataDir);
+    } catch {
+      db()
+        .prepare('UPDATE credential_sources SET last_error=? WHERE id=?')
+        .run('SOURCE_OUTSIDE_ROOTS', source.id);
+    }
+  }
+  startCredentialSourceWatchers();
+}
+export function jwtExpiry(value: string): string | null {
+  if (!/^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/.test(value))
+    return null;
+  try {
+    const { exp } = JSON.parse(
+      Buffer.from(value.split('.')[1], 'base64url').toString('utf8'),
+    );
+    return typeof exp === 'number' &&
+      Number.isFinite(exp) &&
+      Number.isFinite(new Date(exp * 1000).getTime())
+      ? new Date(exp * 1000).toISOString()
+      : null;
+  } catch {
+    return null;
+  }
+}
+function expiryState(expires_at: string | null) {
+  const remaining = expires_at ? Date.parse(expires_at) - Date.now() : Infinity;
+  return {
+    expires_at,
+    expired: remaining <= 0,
+    expiring_soon: remaining <= 7 * 86400000,
+  };
+}
+
+export interface CredentialExpiryNotice {
+  user_id: string;
+  app_id: string;
+  entry_id: string;
+  expires_at: string;
+}
+let expiryNotice:
+  | ((notice: CredentialExpiryNotice) => Promise<void>)
+  | undefined;
+export function setCredentialExpiryNotice(callback: typeof expiryNotice): void {
+  expiryNotice = callback;
+}
+/** Once per entry/expiry, including restarts. Reuses the source watcher's minute scan. */
+export function scanCredentialExpiryNotices(now = Date.now()): void {
+  if (!database || !expiryNotice) return;
+  const notices = db()
+    .prepare(
+      `SELECT a.user_id, e.app_id, e.id AS entry_id, e.expires_at
+    FROM credential_entries e JOIN credential_apps a ON a.id=e.app_id JOIN users u ON u.id=a.user_id
+    WHERE u.status='active' AND u.role!='guest' AND (e.expose_to_agents=1 OR e.source_id IS NOT NULL)
+    AND e.expires_at IS NOT NULL AND e.expires_at<=? AND (e.expiry_notice_for IS NULL OR e.expiry_notice_for!=e.expires_at)`,
+    )
+    .all(
+      new Date(now + 7 * 86400000).toISOString(),
+    ) as CredentialExpiryNotice[];
+  for (const notice of notices) {
+    const marked = db()
+      .prepare(
+        'UPDATE credential_entries SET expiry_notice_for=? WHERE id=? AND (expiry_notice_for IS NULL OR expiry_notice_for!=?)',
+      )
+      .run(notice.expires_at, notice.entry_id, notice.expires_at);
+    if (marked.changes)
+      void expiryNotice(notice).catch(() => {
+        /* never log owner metadata or disrupt sync */
+      });
+  }
 }

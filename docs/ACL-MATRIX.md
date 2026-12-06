@@ -581,19 +581,19 @@ Agent MCP 调用没有 Cookie，但必须携带由主进程创建的运行上下
 
 ## 原生配对与凭据保险库
 
-| 操作                                       | 权限边界                                                                                                                                                                                    |
-| ------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 创建原生设备配对码                         | 已认证且不需要强制改密的非访客；仅给本人签发                                                                                                                                                |
-| 兑换配对码                                 | Public，持有未过期的一次性随机码；兑换时重新核对账号状态，使用独立登录限流桶                                                                                                                |
-| 查看/撤销配对会话                          | 现有本人 `/api/auth/sessions`，管理员无跨用户读取值旁路                                                                                                                                     |
-| `/api/credentials` 全部读写、reveal、audit | 仅条目 owner，admin 也不能跨用户；guest 默认拒绝（含 GET）                                                                                                                                  |
-| 关联文件 GET、手动 sync                    | 仅应用 owner、活跃非访客；无管理员跨用户旁路。路径/格式/同步状态属于 owner 元数据                                                                                                           |
-| 关联文件 POST、DELETE                      | 仅 admin 且为应用 owner；导入器 `--link` 的目标用户也须是活跃 admin。删除应用前必须解除关联                                                                                                 |
-| 关联文件读写                               | `HAPPYCLAW_CREDENTIAL_SYNC_ROOTS` 未设置则禁用；绝对路径/realpath 白名单、防符号链接逃逸，禁安装目录和 `DATA_DIR/config`；普通文件 ≤256 KiB、服务 uid 拥有、非组/全局可写，每次读写重新验证 |
-| `credentials_list` / `credentials_get` MCP | 宿主推导 owner、活跃非访客、Runner HMAC；get 必须有 inputTurnId 且为主人亲自发起或主人的运行中自动化；团队路由/work_item/委派 worker 拒绝 list/get；仅暴露键可读，读取有审计                |
-| 凭据 env 注入                              | owner 的暴露条目且设置合法 env 名；团队路由/work_item/委派 worker 或工作区有 everyone IM 群挂载时跳过；新 Runner 启动时读取并审计                                                           |
-| 会话 hydrate                               | 工作区 owner、Session 属于该工作区，沿用模型选择与 Host 执行权限；guest 不开放                                                                                                              |
-| 后端 `/api/version`                        | 已认证非访客，仅构建版本信息                                                                                                                                                                |
+| 操作                                       | 权限边界                                                                                                                                                                                              |
+| ------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 创建原生设备配对码                         | 已认证且不需要强制改密的非访客；仅给本人签发                                                                                                                                                          |
+| 兑换配对码                                 | Public，持有未过期的一次性随机码；兑换时重新核对账号状态，使用独立登录限流桶                                                                                                                          |
+| 查看/撤销配对会话                          | 现有本人 `/api/auth/sessions`，管理员无跨用户读取值旁路                                                                                                                                               |
+| `/api/credentials` 全部读写、reveal、audit | 仅条目 owner，admin 也不能跨用户；guest 默认拒绝（含 GET）                                                                                                                                            |
+| 关联文件 GET、手动 sync                    | 仅应用 owner、活跃非访客；无管理员跨用户旁路。路径/格式/同步状态属于 owner 元数据                                                                                                                     |
+| 关联文件 POST、DELETE                      | 仅 admin 且为应用 owner；导入器 `--link` 的目标用户也须是活跃 admin。删除应用前必须解除关联                                                                                                           |
+| 关联文件读写                               | Web `credentialSyncRoots` > env > 禁用（Web 空列表禁用）；绝对路径/realpath 白名单、防符号链接逃逸，禁安装目录和 `DATA_DIR/config`；普通文件 ≤256 KiB、服务 uid 拥有、非组/全局可写，每次读写重新验证 |
+| `credentials_list` / `credentials_get` MCP | 宿主推导 owner、活跃非访客、Runner HMAC；get 必须有 inputTurnId 且为主人亲自发起或主人的运行中自动化；团队路由/work_item/委派 worker 拒绝 list/get；仅暴露键可读，读取有审计                          |
+| 凭据 env 注入                              | owner 的暴露条目且设置合法 env 名；团队路由/work_item/委派 worker 或工作区有 everyone IM 群挂载时跳过；新 Runner 启动时读取并审计                                                                     |
+| 会话 hydrate                               | 工作区 owner、Session 属于该工作区，沿用模型选择与 Host 执行权限；guest 不开放                                                                                                                        |
+| 后端 `/api/version`                        | 已认证非访客，仅构建版本信息                                                                                                                                                                          |
 
 Bearer 与 Cookie 指向同一数据库 Session，退出、过期、撤销、禁用和强制改密检查共用；
 显式的无效 Authorization 不会回退到 Cookie。`X-HappyClaw-Client` 仅控制认证响应形状，
@@ -604,3 +604,18 @@ Bearer 与 Cookie 指向同一数据库 Session，退出、过期、撤销、禁
 409 `SOURCE_CHANGED`，审计 `source_conflict`。外部变更逐键审计 `source_sync`，两者都不记录值。
 来源消失键保留密文并标记缺失，停止 Agent 读取和 env 注入；解析失败保留最后成功同步值。
 同步时即登记所有已暴露值到进程内输出脱敏器，覆盖外部刷新与下次 Agent 读取之间的窗口。
+
+凭据同步根目录设置仅 admin 可修改；`manage_system_config` 不赋予普通成员修改根目录的权限。
+根目录校验存在/绝对/目录，禁止 `/`、安装目录和 `DATA_DIR/config` 及其子目录；修改后保留
+失效关联并标记 `SOURCE_OUTSIDE_ROOTS`，不再读写文件。维护 importer 使用同一 DB 设置。
+
+| 登录助手操作                                    | 权限边界                                                                                                                |
+| ----------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------- |
+| `PUT /api/credentials/apps/:appId/login-helper` | 仅 admin owner；没有跨用户读取/配置旁路                                                                                 |
+| start / poll / answer / cancel / QR             | 仅 app owner，活跃非访客；其他 owner 404，guest 403                                                                     |
+| 执行 helper                                     | 根目录内绝对可执行普通文件、服务 uid、不可组/全局写；每次运行验证；无 shell、环境白名单、独立进程组、超时和单应用单实例 |
+| `credential_login` WebSocket                    | 仅 owner 的有效非访客 Session；不含答案、结果值、stderr；结果只有更新键名                                               |
+| 到期 Web Push                                   | 仅活跃非访客 owner 的有效订阅；已暴露/关联条目；每条目/到期时间去重，只含通用提醒，无键/值                              |
+| 结果持久化                                      | 同用户编辑的关联回写/冲突校验；每键 `login_refresh` 不含值；立即注册脱敏                                                |
+
+完整协议与限额见 [LOGIN-HELPERS.md](LOGIN-HELPERS.md)。

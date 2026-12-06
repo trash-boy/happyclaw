@@ -112,11 +112,41 @@ afterAll(() => {
 });
 
 describe('system settings capability boundaries', () => {
+  test('only admins configure credential roots; DB setting beats env and empty list disables', async () => {
+    const roots = path.join(tmpDir, 'credential-files');
+    fs.mkdirSync(roots, { recursive: true });
+    asUser('member', ['manage_system_config']);
+    const put = (credentialSyncRoots: string[]) =>
+      app.request('/api/config/system', {
+        method: 'PUT',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ credentialSyncRoots }),
+      });
+    expect((await put([roots])).status).toBe(403);
+    asUser('admin');
+    const response = await put([roots]);
+    expect(response.status).toBe(200);
+    expect((await response.json()).credentialSyncRoots).toEqual([
+      fs.realpathSync(roots),
+    ]);
+    expect(
+      (await (await app.request('/api/config/system')).json())
+        .credentialSyncRoots,
+    ).toEqual([fs.realpathSync(roots)]);
+    expect((await put(['/'])).status).toBe(400);
+    expect((await put(['relative'])).status).toBe(400);
+    expect((await put([])).status).toBe(200);
+    expect(
+      (await (await app.request('/api/config/system')).json())
+        .credentialSyncRoots,
+    ).toEqual([]);
+  });
   test('system config response excludes host and billing fields', async () => {
     asUser('member', ['manage_system_config']);
     const response = await app.request('/api/config/system');
     expect(response.status).toBe(200);
     const body = await response.json();
+    expect(body).not.toHaveProperty('credentialSyncRoots');
     expect(body).not.toHaveProperty('externalClaudeDir');
     expect(body).not.toHaveProperty('pluginAutoScan');
     expect(body).not.toHaveProperty('adminHostOnlyMode');

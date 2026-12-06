@@ -58,7 +58,7 @@ export interface ImportOptions {
   expose?: boolean;
   dryRun: boolean;
   link?: boolean;
-  syncRoots?: string;
+  syncRoots?: string | string[];
   sources: Array<{ file: string; app: string; name?: string }>;
 }
 export function parseImportArgs(args: string[]): ImportOptions {
@@ -128,6 +128,26 @@ export async function importLegacyCredentials(
   options: ImportOptions,
   print: (line: string) => void = console.log,
 ): Promise<void> {
+  // Read only: even --dry-run must honor the Web setting without bootstrapping.
+  if (options.link) {
+    const { default: Database } = await import('better-sqlite3');
+    const settingsDb = new Database(
+      path.join(options.dataDir, 'db', 'messages.db'),
+      { readonly: true, fileMustExist: true },
+    );
+    try {
+      const row = settingsDb
+        .prepare("SELECT value FROM credential_settings WHERE key='sync_roots'")
+        .get() as { value: string } | undefined;
+      if (row)
+        options = {
+          ...options,
+          syncRoots: JSON.parse(row.value) as string[],
+        };
+    } finally {
+      settingsDb.close();
+    }
+  }
   const sources = options.sources.map((source) => {
     if (!options.link && fs.statSync(source.file).size > 256 * 1024)
       throw new Error('Import file too large');

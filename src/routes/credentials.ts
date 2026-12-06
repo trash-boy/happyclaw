@@ -1,3 +1,13 @@
+import QRCode from 'qrcode';
+import {
+  loginHelperSchema,
+  validateLoginHelper,
+  startCredentialLogin,
+  pollCredentialLogin,
+  answerCredentialLogin,
+  cancelCredentialLogin,
+} from '../credential-login.js';
+import { setCredentialLoginHelper } from '../credential-store.js';
 import { Hono } from 'hono';
 import { CredentialSourceError } from '../credential-source-file.js';
 import {
@@ -81,6 +91,7 @@ routes.onError((error, c) => {
     return c.json(
       { error: error.message, code: error.code },
       [
+        'LOGIN_ALREADY_RUNNING',
         'SOURCE_CHANGED',
         'SOURCE_ALREADY_LINKED',
         'SOURCE_KEY_COLLISION',
@@ -245,4 +256,98 @@ routes.post('/apps/:appId/sources/:id/sync', (c) =>
     ),
   }),
 );
+routes.put('/apps/:appId/login-helper', async (c) => {
+  if (c.get('user').role !== 'admin')
+    return c.json({ error: 'Admin required' }, 403);
+  const { login_helper } = z
+    .object({ login_helper: loginHelperSchema.nullable() })
+    .strict()
+    .parse(await c.req.json());
+  setCredentialLoginHelper(
+    c.get('user').id,
+    c.req.param('appId'),
+    login_helper ? validateLoginHelper(login_helper) : null,
+  );
+  return c.json({ success: true });
+});
+routes.post('/apps/:appId/login', async (c) => {
+  const body = await c.req.text();
+  const { method } = z
+    .object({
+      method: z
+        .string()
+        .max(64)
+        .regex(/^[\w-]+$/)
+        .optional(),
+    })
+    .strict()
+    .parse(body.trim() ? JSON.parse(body) : {});
+  return c.json(
+    {
+      sessionId: startCredentialLogin(
+        c.get('user').id,
+        c.req.param('appId'),
+        method,
+      ),
+    },
+    201,
+  );
+});
+routes.get('/apps/:appId/login/:sessionId', async (c) => {
+  const after = z.coerce
+    .number()
+    .int()
+    .min(0)
+    .max(Number.MAX_SAFE_INTEGER)
+    .default(0)
+    .parse(c.req.query('after'));
+  return c.json(
+    await pollCredentialLogin(
+      c.get('user').id,
+      c.req.param('appId'),
+      c.req.param('sessionId'),
+      after,
+    ),
+  );
+});
+routes.get('/apps/:appId/login/:sessionId/qr/:seq', async (c) => {
+  const result = await pollCredentialLogin(
+    c.get('user').id,
+    c.req.param('appId'),
+    c.req.param('sessionId'),
+    0,
+    0,
+  );
+  const event = result.events.find(
+    (e) => e.seq === Number(c.req.param('seq')) && e.type === 'qr',
+  );
+  if (!event || event.type !== 'qr') return c.json({ error: 'Not found' }, 404);
+  return c.json({
+    image:
+      event.image ??
+      (await QRCode.toDataURL(event.data!, { width: 280, margin: 2 })),
+  });
+});
+routes.post('/apps/:appId/login/:sessionId/answer', async (c) => {
+  const { id, value } = z
+    .object({ id: z.string().min(1).max(128), value: z.string().max(32768) })
+    .strict()
+    .parse(await c.req.json());
+  answerCredentialLogin(
+    c.get('user').id,
+    c.req.param('appId'),
+    c.req.param('sessionId'),
+    id,
+    value,
+  );
+  return c.json({ success: true });
+});
+routes.post('/apps/:appId/login/:sessionId/cancel', (c) => {
+  cancelCredentialLogin(
+    c.get('user').id,
+    c.req.param('appId'),
+    c.req.param('sessionId'),
+  );
+  return c.json({ success: true });
+});
 export default routes;

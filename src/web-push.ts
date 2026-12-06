@@ -214,7 +214,7 @@ export const PUSH_BODY_MAX_CHARS = 80;
  */
 export const PREVIEW_SOURCE_MAX_CHARS = 2000;
 
-export type WebPushKind = 'reply' | 'error' | 'test';
+export type WebPushKind = 'reply' | 'error' | 'test' | 'credential_expiry';
 
 export interface WebPushPayload {
   title: string;
